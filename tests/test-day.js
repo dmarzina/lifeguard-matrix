@@ -18,16 +18,24 @@ const input = {
 const res = Engine.run(input);
 const { ctx, labels, flags } = res;
 const T = Engine.parseTime, isPool = Engine.isPool;
-console.log('TEST 1: TEST DAY');
-console.log(Engine.textMatrix(ctx, labels, flags));
+// Matrices printed: the batch-4 weekday test; set ALL=1 to also print the TEST DAY and test 2.
+const SHOW_ALL = !!process.env.ALL;
+if (SHOW_ALL) { console.log('TEST 1: TEST DAY'); console.log(Engine.textMatrix(ctx, labels, flags)); }
 
 // TEST 2: the TEST DAY with L2 08:15-17:00 and L3 09:30-16:30 (parties 14:00, 15:00, 16:00)
 const input2 = Object.assign({}, input, {
   staffText: 'DM, 06:00, 20:30\nL1, 06:00, 16:00\nL2, 08:15, 17:00\nL3, 09:30, 16:30\nL4, 13:00, 18:00\nL5, 14:00, 20:30\nL6, 14:00, 20:30'
 });
 const res2 = Engine.run(input2);
-console.log('\nTEST 2: L2 08:15-17:00, L3 09:30-16:30');
-console.log(Engine.textMatrix(res2.ctx, res2.labels, res2.flags));
+if (SHOW_ALL) { console.log('\nTEST 2: L2 08:15-17:00, L3 09:30-16:30'); console.log(Engine.textMatrix(res2.ctx, res2.labels, res2.flags)); }
+
+// TEST 3 (batch 4): weekday, TP 12:00-13:00 and 15:30-20:30, W/O 19:30-20:30, two (WO) lifeguards
+const input3 = { dayType: 'monday', centreOpen: '05:00', centreClose: '22:30', mpWindows: '05:15-21:30',
+  tpWindows: '12:00-13:00, 15:30-20:30', woSessions: '19:30-20:30',
+  staffText: 'DM, 06:00, 20:30\nL1, 05:00, 14:00\nL2, 09:00, 17:00\nL3, 14:00, 22:30\nL4 (WO), 17:00, 22:00\nL5 (WO), 18:00, 21:30' };
+const res3 = Engine.run(input3);
+console.log((SHOW_ALL ? '\n' : '') + 'TEST 3: weekday, W/O 19:30-20:30');
+console.log(Engine.textMatrix(res3.ctx, res3.labels, res3.flags));
 
 // ---------- helpers ----------
 const ids = ctx.people.map(p => p.id);
@@ -280,6 +288,24 @@ const wk = Engine.run(wkIn);
 const wkCloser = wk.ctx.people.filter(p => p.closer);
 const xEngine = wkCloser.length === 2 && wkCloser.every(p => wk.labels[wk.ctx.people.indexOf(p)][p.last] === 'EOST') &&
   !eostProblems(wk.ctx, wk.labels, wk.flags).length && !wk.flags.uncovered.length;
+
+// y: the DM takes at most one slot between 12:00 and 13:00
+{
+  const c3 = res3.ctx, dmi = c3.people.findIndex(p => p.dm);
+  const win = c3.slots.map((s, t) => t).filter(t => c3.slots[t].start >= T('12:00') && c3.slots[t].start < T('13:00'));
+  const n = win.filter(t => isPool(res3.labels[dmi][t])).length;
+  check('y. DM takes at most one slot 12:00-13:00', n <= 1 && !res3.flags.uncovered.length && !res3.flags.breaches.length, `DM slots: ${n}`);
+}
+// z: the W/O session parses with no error; a (WO) person holds T1 for all of 19:30-20:30
+{
+  const c3 = res3.ctx;
+  const win = c3.slots.map((s, t) => t).filter(t => c3.slots[t].start >= T('19:30') && c3.slots[t].start < T('20:30'));
+  const holders = win.map(t => { const i = c3.people.findIndex((p, k) => res3.labels[k][t] === 'T1'); return i < 0 ? 'none' : c3.people[i].id + (c3.people[i].wo ? '(WO)' : ''); });
+  const bad = Engine.run(Object.assign({}, input3, { woSessions: '19:30' }));
+  check('z. W/O parses with no error; (WO) person on T1 all of 19:30-20:30', !res3.errors.length && win.every(t => c3.req[t].wo) &&
+    holders.every(h => h.endsWith('(WO)')) && !res3.flags.wo.length && bad.ctx.woError && !bad.ctx.woWins.length,
+    `T1: ${holders.join(', ')}; bad entry "19:30" -> hint, no W/O session`);
+}
 
 (async () => {
   // s, t: browser checks (headless Chromium via Playwright, if available)

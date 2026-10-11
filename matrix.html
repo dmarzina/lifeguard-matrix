@@ -62,6 +62,8 @@
   table.matrix input.sh { width: 82px; }
   table.matrix input.nm:hover, table.matrix input.sh:hover, table.matrix input:focus { border-color: #aaa; background: #fff; }
   table.matrix .tag { font-size: 10px; color: #555; }
+  table.matrix label.tg { display: inline; font-size: 10px; font-weight: normal; margin: 0 0 0 3px; white-space: nowrap; }
+  table.matrix label.tg input { margin: 0 1px 0 0; vertical-align: middle; }
   table.matrix button.del { padding: 0 4px; font-size: 10px; line-height: 14px; margin-left: 2px; }
   #addRow { margin-top: 6px; }
   .presetBtns button { display: block; margin-top: 4px; font-size: 11px; padding: 3px 8px; }
@@ -118,6 +120,7 @@
       <label>Main Pool windows<br><input id="mpWindows" class="wide" type="text" placeholder="e.g. 06:30-13:00, 17:30-19:30"></label>
       <label>Teaching Pool windows<br><input id="tpWindows" class="wide" type="text" placeholder="e.g. 08:15-18:00, 19:00-20:00"></label>
       <label>Women's Only sessions (TP)<br><input id="woSessions" class="wide" type="text" placeholder="e.g. 18:00-19:00"></label>
+      <div id="woHint" class="errors" style="font-size:11px"></div>
     </fieldset>
 
     <fieldset id="partyBox">
@@ -221,9 +224,11 @@ var Engine = (function () {
     SWAP: 5e5,             // Pool swap covered by an idle DM: last resort, but before anyone passes 90
     WO_MISS: 3e5,          // Rule 5: T1 during a W/O session is not a (WO) lifeguard
     SAME_POOL: 1e5,        // (a) per slot on the same pool after 60 continuous minutes on it (> 3 DM slots)
-    NOBODY_OFF: 7e4,       // (b) per slot where every lifeguard on shift is on a position (> 3 DM slots)
+    NOBODY_OFF: 7e4,       // (b) per slot where every lifeguard on shift is on a position, from the second such
+                           //     slot in a row (> 3 DM slots). One shared handover slot is fine, so among equally
+                           //     smooth rotas the one with the fewest DM slots wins.
     OVER60: 5e4,           // Any run past 60 min outside the party window (between 2 and 3 DM slots)
-    DM_PER_30: 2e4,        // Rule 4: DM poolside (per 30 min)
+    DM_PER_30: 2e4,        // Rule 4: DM poolside (per 30 min): small, always below SAME_POOL and NOBODY_OFF
     BREAK_MISSING: 1.5e4,  // Rule 6: a >5 h shift ends without its break (never worth a DM slot)
     BREAK_LOST: 1.5e4,     // Rule 6: a split party break (2 x 20 min) started but not finished
     SAME_POS: 5000,        // Positions rotate: same position in two consecutive slots
@@ -376,7 +381,10 @@ var Engine = (function () {
     // Main Pool: one or more open windows, e.g. "06:30-13:00, 17:30-19:30"
     var mpWins = parseWindows(input.mpWindows, 'Main Pool window', errors);
     var tpWins = parseWindows(input.tpWindows, 'Teaching Pool window', errors);
-    var woWins = parseWindows(input.woSessions, "Women's Only session", errors);
+    // Women's Only: every entry must be a start-end pair; otherwise show the format and run the day
+    // as having no W/O session.
+    var woErrs = [], woWins = parseWindows(input.woSessions, "Women's Only session", woErrs), woError = woErrs.length > 0;
+    if (woError) { woWins = []; errors.push("Women's Only sessions: use 19:30-20:30 format (no W/O session used)"); }
     var staff = parseStaff(input.staffText, errors);
     var partiesOn = input.dayType === 'saturday' || input.dayType === 'sunday';   // parties Sat/Sun only
     var parties = partiesOn ? parseTimeList(input.parties, 'Party start', errors) : [];
@@ -431,7 +439,7 @@ var Engine = (function () {
     var ctx = {
       errors: errors, input: input, slots: slots, req: req, partyM: partyM,
       people: staff.map(function (s) { return { id: s.id, dm: s.dm, wo: s.wo, start: s.start, end: s.end }; }),
-      P0: P0, P1: P1, setup: setup, setdown: setdown, mpSegs: mpSegs, tpWins: tpWins, woWins: woWins,
+      P0: P0, P1: P1, setup: setup, setdown: setdown, mpSegs: mpSegs, tpWins: tpWins, woWins: woWins, woError: woError,
       // Last pool close, read from the windows entered: lifeguards finishing at or after it are closers (EOST).
       lastClose: mpWins.concat(tpWins).reduce(function (m, w) { return Math.max(m, w[1]); }, -1)
     };
@@ -502,6 +510,7 @@ var Engine = (function () {
   /* ---------------- Editing staff in place (never re-solves) ---------------- */
   function setShift(ctx, i, start, end) { ctx.people[i].start = start; ctx.people[i].end = end; refresh(ctx); }
   function renamePerson(ctx, i, id) { ctx.people[i].id = id; }
+  function setFlags(ctx, i, dm, wo) { ctx.people[i].dm = !!dm; ctx.people[i].wo = !!wo; refresh(ctx); }
   function addPerson(ctx, labels, s) {
     ctx.people.push({ id: s.id, dm: !!s.dm, wo: !!s.wo, start: s.start, end: s.end });
     labels.push(new Array(ctx.slots.length).fill(null));
@@ -623,6 +632,14 @@ var Engine = (function () {
     for (i = 0; i < pres.length; i++) s += cc[pres[i]] + ',';
     return s;
   }
+  // Was every lifeguard on shift in slot t-1 on a position? onPrev(i) says whether person i was on then.
+  function prevNobodyOff(ctx, t, onPrev) {
+    if (t === 0) return false;
+    var r = ctx.req[t - 1];
+    if (!r.total || !r.lgs.length) return false;
+    for (var i = 0; i < r.lgs.length; i++) if (!onPrev(r.lgs[i])) return false;
+    return true;
+  }
   // Is a run past 60 minutes for person p in slot t exempt? (single (WO) lifeguard during W/O)
   function over60Exempt(ctx, p, r) { return r.wo && ctx.people[p].wo && r.woCount === 1; }
 
@@ -646,7 +663,7 @@ var Engine = (function () {
       if (t === P[p].last && P[p].closer) cost += W.EOST_MISSING;
     }
     var noOff = r.total > 0 && r.lgs.length > 0 && lgOn === r.lgs.length;
-    if (noOff) cost += W.NOBODY_OFF;                // (b) every lifeguard in is on a position
+    if (noOff && prevNobodyOff(ctx, t, function (i) { return cc[i] > 0; })) cost += W.NOBODY_OFF;   // (b) second slot in a row
     if (noOff && over > 0) over--;                  // the T1 holder who must stay may go to 90
     cost += over * W.OVER60;
     if (r.wo && r.tReq && !woOn) cost += W.WO_MISS;   // nobody (WO) on, so T1 cannot be (WO)
@@ -772,7 +789,7 @@ var Engine = (function () {
       // Nobody off this slot: every lifeguard on shift holds a position.
       var noOff = r.total > 0 && r.lgs.length > 0;
       for (var z = 0; z < r.lgs.length && noOff; z++) if (!isOn(a[r.lgs[z]])) noOff = false;
-      if (noOff) cost += W.NOBODY_OFF;                                       // (b)
+      if (noOff && prevNoOff) cost += W.NOBODY_OFF;                          // (b) second slot in a row
       for (var i = 0; i < pres.length; i++) {
         var p = pres[i], per = P[p], pr = st.role[p], rr = a[p];
         var wasOn = isOn(pr), on = isOn(rr);
@@ -856,8 +873,10 @@ var Engine = (function () {
     var a = new Int8Array(N), inSet = new Int8Array(N), keptC = [], keptP = [], keptH = [];
     // position cost per (person, fill position) for the current state; second table for "nobody off"
     var pcSome = new Float64Array(N * 8), pcNone = new Float64Array(N * 8), pc;
+    var prevNoOff = false;
     for (var si = 0; si < beam.length; si++) {
       var st = beam[si];
+      prevNoOff = prevNobodyOff(ctx, t, function (i) { return isOn(st.role[i]); });
       for (var g0 = 0; g0 < pres.length; g0++) {
         for (var j1 = 0; j1 < k; j1++) {
           pcSome[pres[g0] * 8 + j1] = posCost(ctx, st, pres[g0], fill[j1], r, false);
@@ -891,7 +910,7 @@ var Engine = (function () {
           } else ccScratch[pg] = 0;
         }
         var noOffSet = r.total > 0 && r.lgs.length > 0 && lgOn === r.lgs.length;
-        if (noOffSet) hard += W.NOBODY_OFF;
+        if (noOffSet && prevNoOff) hard += W.NOBODY_OFF;
         hard += (noOffSet && overN > 0 ? overN - 1 : overN) * W.OVER60;
         pc = noOffSet ? pcNone : pcSome;
         var hv = ctgNow.get(ccKey(ctx, t, ccScratch));
@@ -1221,7 +1240,7 @@ var Engine = (function () {
 
   return {
     run: run, build: build, solve: solve, label: label, analyse: analyse, refresh: refresh, nobodyOffAt: nobodyOffAt,
-    setShift: setShift, renamePerson: renamePerson, addPerson: addPerson, removePerson: removePerson,
+    setShift: setShift, renamePerson: renamePerson, setFlags: setFlags, addPerson: addPerson, removePerson: removePerson,
     textMatrix: textMatrix, parseTime: parseTime, fmt: fmt, isPool: isPool, W: W
   };
 })();
@@ -1354,8 +1373,10 @@ if (typeof module !== 'undefined') module.exports = Engine;
         h += '<td' + st('#ffffff', 'text-align:left') + '>' + shift + '</td>';
       } else {
         // Initials and shift times are editable in place (no rebuild).
-        h += '<td class="name"><input class="nm" data-p="' + pi + '" value="' + esc(p.id) + '"><span class="tag">' + esc(tags) +
-             '</span><button class="del secondary no-print" data-p="' + pi + '" title="Delete this row">&times;</button></td>';
+        h += '<td class="name"><input class="nm" data-p="' + pi + '" value="' + esc(p.id) + '">' +
+             '<label class="tg"><input type="checkbox" class="fdm" data-p="' + pi + '"' + (p.dm ? ' checked' : '') + '>DM</label>' +
+             '<label class="tg"><input type="checkbox" class="fwo" data-p="' + pi + '"' + (p.wo ? ' checked' : '') + '>WO</label>' +
+             '<button class="del secondary no-print" data-p="' + pi + '" title="Delete this row">&times;</button></td>';
         h += '<td class="shift"><input class="sh" data-p="' + pi + '" value="' + shift + '"></td>';
       }
       L[pi].forEach(function (l, t) {
@@ -1416,6 +1437,7 @@ if (typeof module !== 'undefined') module.exports = Engine;
   function buildMatrix() {
     var res = Engine.run(readInputs());
     $('inputErrors').innerHTML = (res.errors || []).map(esc).join('<br>');
+    $('woHint').textContent = res.ctx && res.ctx.woError ? 'use 19:30-20:30 format' : '';
     if (!res.labels) { $('tableWrap').innerHTML = ''; $('flags').innerHTML = ''; state = null; $('status').textContent = 'Fix the inputs above.'; return; }
     state = { ctx: res.ctx, labels: res.labels, flags: res.flags, errors: res.errors, edited: res.labels.map(function () { return {}; }) };
     fillEditorOptions();
@@ -1470,7 +1492,11 @@ if (typeof module !== 'undefined') module.exports = Engine;
   $('tableWrap').addEventListener('change', function (e) {
     if (!state) return;
     var inp = e.target, i = +inp.dataset.p;
-    if (inp.classList.contains('nm')) {
+    if (inp.classList.contains('fdm') || inp.classList.contains('fwo')) {
+      // DM / (WO) toggles: same meaning as "DM" and "(WO)" in the paste box; flags update, no rebuild.
+      var pp = state.ctx.people[i];
+      Engine.setFlags(state.ctx, i, inp.classList.contains('fdm') ? inp.checked : pp.dm, inp.classList.contains('fwo') ? inp.checked : pp.wo);
+    } else if (inp.classList.contains('nm')) {
       var id = inp.value.trim().toUpperCase();
       if (!id) { inp.value = state.ctx.people[i].id; return; }
       Engine.renamePerson(state.ctx, i, id);
