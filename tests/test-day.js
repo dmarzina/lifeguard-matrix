@@ -39,18 +39,15 @@ check('a. zero uncovered and zero 90-minute breaches', !flags.uncovered.length &
 const b = ['06:30', '07:00', '07:30'].map(h => holder(slotAt(h), 'M1').join('/'));
 check('b. 06:30-08:00 M1 alternates L1, DM, L1', b.join(',') === 'L1,DM,L1', b.join(','));
 
-// c: 08:00-09:30 M1+T1 by L1/L2/DM; DM covers M1 then T1 (2 slots) so L1 and L2 stay at 60
-const c = range('08:00', '09:30');
-const cDm = c.filter(t => onPool('DM', t)).map(t => L('DM', t));
-const cOk = c.every(t => holder(t, 'M1').length === 1 && holder(t, 'T1').length === 1 &&
-  ids.filter(id => onPool(id, t)).every(id => ['L1', 'L2', 'DM'].includes(id)));
-function maxRun(id, from, to) {   // longest continuous poolside minutes for a run touching [from, to)
-  let run = 0, best = 0;
-  ctx.slots.forEach((s, t) => { run = onPool(id, t) ? run + s.len : 0; if (s.start >= T(from) && s.start < T(to)) best = Math.max(best, run); });
-  return best;
+// c: 08:00-08:30 M1 and T1 by L1 and the DM only; L2's first cell is 08:30; nobody over 90
+{
+  const t = slotAt('08:00');
+  const who = ids.filter(id => onPool(id, t)).sort().join(',');
+  const l2first = Engine.fmt(ctx.slots[ctx.people[P('L2')].first].start);
+  check('c. 08:00-08:30 M1+T1 by L1 and DM only; L2 first cell 08:30; nobody over 90',
+    holder(t, 'M1').length === 1 && holder(t, 'T1').length === 1 && who === 'DM,L1' && l2first === '08:30' && !flags.breaches.length,
+    `on: ${who}; L2 first ${l2first}`);
 }
-check('c. 08:00-09:30 covered; DM takes M1 then T1; L1, L2 stay at 60', cOk && cDm.join(',') === 'M1,T1' &&
-  maxRun('L1', '08:00', '09:30') <= 60 && maxRun('L2', '08:00', '09:30') <= 60, 'DM: ' + cDm.join(','));
 
 // d: 09:30-13:00 L1-L3 cycle MP -> TP -> off, DM off grid
 const d = range('09:30', '13:00');
@@ -101,16 +98,37 @@ check('j. 18:00-19:30 L5/L6 alternate on M1, DM off; EOST last cell', jSeq.every
   j.every(t => !onPool('DM', t)) && L('L5', ctx.people[P('L5')].last) === 'EOST' && L('L6', ctx.people[P('L6')].last) === 'EOST',
   'M1: ' + jSeq.join(','));
 
-// k: no same position in consecutive slots unless listed in the flags
+// k: no same position twice in a row, except the T1 holder in a nobody-off slot and a (WO) lifeguard
+//    on T1 in a W/O session; any other repeat is listed in the flags
 const reps = [];
-ids.forEach(id => ctx.slots.forEach((s, t) => { if (t && isPool(L(id, t)) && L(id, t) === L(id, t - 1)) reps.push(id + '@' + Engine.fmt(s.start)); }));
-check('k. no same position twice in a row unless flagged', reps.length === 0 || (flags.samePos.length > 0 &&
-  reps.every(r => flags.samePos.some(x => x.startsWith(r.split('@')[0] + ' ')))), `${reps.length} repeats, ${flags.samePos.length} flagged`);
+ids.forEach((id, pi) => ctx.slots.forEach((s, t) => {
+  const l = L(id, t);
+  if (!t || !isPool(l) || l !== L(id, t - 1)) return;
+  if (l === 'T1' && ctx.req[t].nobodyOff) return;
+  if (l === 'T1' && ctx.people[pi].wo && ctx.req[t].wo && ctx.req[t - 1].wo) return;
+  reps.push(id);
+}));
+check('k. no same position twice in a row except T1 holder (nobody off) / (WO) on T1; others flagged',
+  reps.every(id => flags.samePos.some(x => x.startsWith(id + ' '))), `${reps.length} other repeats, ${flags.samePos.length} flagged`);
 
-// l: 16:00-17:00 each of the four changes position every slot
-const lOk = ['L4', 'L5', 'L6', 'DM'].every(id => g.every(t => !onPool(id, t - 1) || L(id, t) !== L(id, t - 1)));
-check('l. 16:00-17:00 each of the four changes position every slot', lOk,
-  ['L4', 'L5', 'L6', 'DM'].map(id => id + ':' + [g[0] - 1].concat(g).map(t => L(id, t) || '-').join('>')).join(' '));
+// l: in any nobody-off slot, no pool exchange unless a DM with no position covers it (flagged);
+//    the T1 holder never exceeds 90 minutes
+{
+  const bad = [];
+  let swaps = 0;
+  ctx.slots.forEach((s, t) => {
+    if (!t || !ctx.req[t].nobodyOff) return;
+    const mt = ids.filter(id => /^M/.test(L(id, t - 1) || '') && L(id, t) === 'T1');
+    const tm = ids.filter(id => L(id, t - 1) === 'T1' && /^M/.test(L(id, t) || ''));
+    if (!mt.length || !tm.length) return;
+    const idle = ctx.people.some((p, i) => p.dm && p.present[t] && !isPool(labels[i][t]) && labels[i][t] !== 'break');
+    if (idle && flags.swaps.some(x => x.includes('at ' + Engine.fmt(s.start)))) swaps++; else bad.push(Engine.fmt(s.start));
+  });
+  let t1Max = 0;
+  ids.forEach(id => { let run = 0; ctx.slots.forEach((s, t) => { run = onPool(id, t) ? run + s.len : 0; if (L(id, t) === 'T1') t1Max = Math.max(t1Max, run); }); });
+  check('l. nobody-off slots: no pool exchange unless DM covers (flagged); T1 holder <= 90', !bad.length && t1Max <= 90,
+    `${swaps} DM-covered swaps, bad: ${bad.join(' ') || 'none'}; T1 holder max run ${t1Max} min`);
+}
 
 // m: no lifeguard run over 60 outside the party window (DM may take up to 2 extra slots to avoid one)
 const over = [];
@@ -171,6 +189,60 @@ check('m. no run over 60 outside the party window', over.length === 0, over.join
     f2.extra.some(x => x.startsWith('L2 ')), 'L2 08:15-16:15 -> 08:15-15:30');
 }
 
-console.log('');
-results.forEach(r => console.log(`${r.ok ? 'PASS' : 'FAIL'}  ${r.name}${r.detail ? '  [' + r.detail + ']' : ''}`));
-process.exitCode = results.some(r => !r.ok) ? 1 : 0;
+// r: first cell at or after the listed start; 14:10 in the party window -> 14:20; TP 08:15 -> T1 at 08:00
+{
+  const late = ctx.people.filter(p => ctx.slots[p.first].start < p.start).map(p => p.id);
+  const c2 = Engine.build(input);
+  const k = c2.people.findIndex(p => p.id === 'L5');
+  Engine.setShift(c2, k, T('14:10'), T('20:30'));
+  const first1410 = Engine.fmt(c2.slots[c2.people[k].first].start);
+  const t1at0800 = holder(slotAt('08:00'), 'T1').length === 1 && ctx.req[slotAt('08:00')].tReq === 1;
+  check('r. first cells at/after start; 14:10 -> 14:20; TP 08:15 gives T1 at 08:00', !late.length && first1410 === '14:20' && t1at0800,
+    `early: ${late.join(',') || 'none'}; 14:10 start -> ${first1410}`);
+}
+
+(async () => {
+  // s, t: browser checks (headless Chromium via Playwright, if available)
+  let pw = null;
+  for (const m of ['playwright', '/opt/node22/lib/node_modules/playwright']) { try { pw = require(m); break; } catch (e) { /* try next */ } }
+  if (!pw) {
+    check('s. printed output = title, key and matrix only', false, 'SKIPPED: playwright not installed');
+    check('t. no network requests or external resources', false, 'SKIPPED: playwright not installed');
+  } else {
+    const browser = await pw.chromium.launch();
+    const page = await browser.newPage();
+    const fileUrl = 'file://' + path.join(__dirname, '..', 'matrix.html');
+    const requests = [];
+    page.on('request', r => { if (r.url() !== fileUrl) requests.push(r.url()); });
+    await page.goto(fileUrl);
+    await page.waitForSelector('table.matrix');
+    await page.emulateMedia({ media: 'print' });
+    await page.evaluate(() => window.dispatchEvent(new Event('beforeprint')));
+    const shown = await page.evaluate(() => {
+      const vis = el => el && getComputedStyle(el).display !== 'none' && el.getClientRects().length > 0;
+      const out = [];
+      document.querySelectorAll('body *').forEach(el => {
+        if (!vis(el) || el.closest('#printTitle, #key, table.matrix')) return;
+        if (el.querySelector('#printTitle, #key, table.matrix')) return;  // containers of the printed parts
+        if (el.tagName === 'SCRIPT' || el.tagName === 'STYLE') return;
+        out.push(el.tagName + (el.id ? '#' + el.id : '') + (el.className ? '.' + el.className : ''));
+      });
+      const btnInTable = Array.from(document.querySelectorAll('table.matrix button')).filter(vis).length;
+      return { extra: out, btnInTable, title: document.getElementById('printTitle').innerText,
+               key: vis(document.getElementById('key')), table: vis(document.querySelector('table.matrix')) };
+    });
+    const pdf = await page.pdf({ landscape: true, format: 'A4' });
+    const pages = (pdf.toString('latin1').match(/\/Type\s*\/Page[^s]/g) || []).length;
+    check('s. printed output = title, key and matrix only', !shown.extra.length && !shown.btnInTable && shown.title === 'Saturday' &&
+      shown.key && shown.table && pages === 1,
+      `title "${shown.title}", other visible: ${shown.extra.join(',') || 'none'}, buttons in matrix: ${shown.btnInTable}, pages: ${pages}`);
+    const externalRefs = (html.match(/(?:src|href)\s*=\s*["'](?!#)[^"']+|url\(\s*["']?(?!data:)[^)"']+|https?:\/\/[^\s"'<>)]+/gi) || []);
+    check('t. no network requests or external resources', !requests.length && !externalRefs.length,
+      `requests: ${requests.join(', ') || 'none'}; external references in file: ${externalRefs.join(', ') || 'none'}`);
+    await browser.close();
+  }
+
+  console.log('');
+  results.forEach(r => console.log(`${r.ok ? 'PASS' : 'FAIL'}  ${r.name}${r.detail ? '  [' + r.detail + ']' : ''}`));
+  process.exitCode = results.some(r => !r.ok) ? 1 : 0;
+})();

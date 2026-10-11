@@ -64,6 +64,7 @@
   table.matrix .tag { font-size: 10px; color: #555; }
   table.matrix button.del { padding: 0 4px; font-size: 10px; line-height: 14px; margin-left: 2px; }
   #addRow { margin-top: 6px; }
+  #printTitle { display: none; font-size: 16px; font-weight: bold; margin: 0 0 6px; }
   .c-blank { background: #fff; }
   tr.unc td.cell { cursor: default; }
   .c-unc { background: var(--unc); color: #fff; font-weight: bold; }
@@ -82,10 +83,9 @@
     body { background: #fff; }
     #output { padding: 0; }
     .tablewrap { overflow: visible; border: none; }
-    #flags { columns: 3; column-gap: 24px; font-size: 11px; }
-    #flags h2 { column-span: all; }
-    #flags h3 { break-after: avoid; }
-    #flags table, #flags ul { break-inside: avoid; }
+    #flags { display: none !important; }          /* print = title line, key and matrix only */
+    #printTitle { display: block !important; }
+    td.edited { box-shadow: none; }
     * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
   }
 </style>
@@ -142,6 +142,7 @@
     <button id="printBtn" class="secondary">Print</button>
     <span id="status"></span>
   </div>
+  <div id="printTitle"></div>
   <div class="key" id="key"></div>
   <div class="tablewrap" id="tableWrap"></div>
   <button id="addRow" class="secondary no-print">+ Add staff row</button>
@@ -200,6 +201,7 @@ var Engine = (function () {
     UNCOVERED: 1e7,        // Rule 1: a required position with nobody on shift to fill it
     BREACH: 1e6,           // Rule 2: a slot that takes someone past 90 continuous minutes
     HANDOVER: 1e6,         // Rule 3: only used if every option breaks the handover rule
+    SWAP: 5e5,             // Pool swap covered by an idle DM: last resort, but before anyone passes 90
     OVER60: 2.5e5,         // Run length: a lifeguard going past 60 min outside the party window.
                            //   Between 2 and 3 DM slots, so a DM takes up to two extra slots to avoid it.
     WO_MISS: 3e5,          // Rule 5: T1 during a W/O session is not a (WO) lifeguard (outranks the 60-min preference)
@@ -218,6 +220,7 @@ var Engine = (function () {
     OFF_EARLY: 6,          // going off before reaching the last position in the order
     T_TO_M: 4,             // T1 -> M1 outside the party window (allowed, but M1 -> T1 is the norm)
     CIRCLE_SKIP: 10,       // party window: moving to a position that is not the next one
+    T1_TIRED: 30,          // nobody-off slot: per 30 min of current run for whoever takes T1 (prefer the freshest)
     // Pref 2: spread poolside time evenly
     RUN: 5,                // per 30 min already done in the current continuous run
     CUM: 8,                // scaled by the share of the shift already spent poolside
@@ -413,19 +416,22 @@ var Engine = (function () {
   }
 
   // Which cells a shift holds.
-  //  - start is floored: the cell containing the start time is included (08:15 -> 08:00 cell)
+  //  - start rounds UP: the first cell is the first slot beginning at or after the start
+  //    (08:15 -> 08:30 cell; in the party window the next 20-min boundary). Nobody is placed
+  //    in a cell before they arrive.
   //  - a part-cell at the end is dropped (16:15 -> last cell 15:30-16:00)
   //  - optional setting: a leaver may also take the 20-min party slot their end falls in
-  //  - every shift gets at least the cell containing its start
+  //  - a shift too short for that still gets the first slot beginning at or after its start
+  //  (Pool open/close times round DOWN instead: see build(), "any open minute".)
   function presence(ctx, s) {
     var slots = ctx.slots;
     var present = slots.map(function (sl) {
-      if (!(sl.end > s.start && sl.start < s.end)) return false;
+      if (sl.start < s.start || sl.start >= s.end) return false;
       if (sl.end <= s.end) return true;
       return !!ctx.input.leaversInto20 && sl.party && sl.len === 20;
     });
     if (present.indexOf(true) < 0) {
-      var k = slots.findIndex(function (sl) { return sl.start <= s.start && s.start < sl.end; });
+      var k = slots.findIndex(function (sl) { return sl.start >= s.start; });
       if (k >= 0) present[k] = true;
     }
     return present;
@@ -461,6 +467,10 @@ var Engine = (function () {
       if (r.tReq) prio.push(T1);
       for (var k = 2; k <= r.mReq; k++) prio.push(k);
       r.fill = prio.slice(0, Math.min(prio.length, present.length));
+      // "Nobody off": every lifeguard in is needed on a position, so the T1 holder stays on T1
+      // and the M positions rotate among themselves (pool handover rule).
+      r.nobodyOff = r.total > 0 && lgs.length > 0 && lgs.length <= r.fill.length;
+      r.dms = dms;
     });
   }
 
@@ -496,6 +506,8 @@ var Engine = (function () {
   function nextPos(r, pr) {
     var i = r.circle.indexOf(pr);
     if (i < 0) return undefined;
+    // Nobody off: M holders rotate M1 -> M2 -> M3 -> M1 (the T1 holder stays put).
+    if (r.nobodyOff && isM(pr) && r.mReq > 1) return pr < r.mReq ? pr + 1 : 1;
     return i + 1 < r.circle.length ? r.circle[i + 1] : O;
   }
 
@@ -505,7 +517,7 @@ var Engine = (function () {
   function transCost(pr, rr, r, p2, exempt) {
     if (isOn(rr)) {
       if (isOn(pr)) {
-        if (pr === rr) return exempt ? 0 : W.SAME_POS + (p2 === rr ? W.SAME_POS3 : 0);
+        if (pr === rr) return (exempt || (rr === T1 && r.nobodyOff)) ? 0 : W.SAME_POS + (p2 === rr ? W.SAME_POS3 : 0);
         var nx = nextPos(r, pr);
         if (nx === undefined || nx === rr) return 0;
         return r.party ? W.CIRCLE_SKIP : W.T_TO_M;
@@ -526,6 +538,8 @@ var Engine = (function () {
     var exempt = r.wo && pos === T1 && per.wo;
     var c = transCost(pr, pos, r, p2, exempt);
     if (pos === T1 && r.wo && !per.wo) c += W.WO_MISS;                          // Rule 5
+    // Nobody off: the T1 holder will have to stay, so prefer the person with the most recent time off.
+    if (pos === T1 && r.nobodyOff && isOn(pr)) c += W.T1_TIRED * st.consec[p] / 30;
     if (isOn(pr) && p2 && poolOfRole(p2) === poolOfRole(pos) && poolOfRole(pr) !== poolOfRole(pos)) {
       c += st.tri[p] ? W.TRIPLE_REPEAT : W.TRIPLE_FIRST;                          // Pref 4: triple
     }
@@ -586,20 +600,22 @@ var Engine = (function () {
   // Returns -1 if the set breaks the solo alternation rule.
   function relaxedStep(ctx, t, cc, set, out) {
     var P = ctx.people, r = ctx.req[t], len = ctx.slots[t].len, cost = r.uncovered * W.UNCOVERED;
-    var woOn = false;
+    var woOn = false, over = 0;
     out.fill(0);
     for (var i = 0; i < set.length; i++) {
       var p = set[i];
       if (P[p].wo) woOn = true;
       out[p] = cc[p] + len;
       if (out[p] > MAX_POOLSIDE) cost += W.BREACH;
-      if (!P[p].dm && !r.party && cc[p] >= PREF_RUN && !over60Exempt(ctx, p, r)) cost += W.OVER60;
+      if (!P[p].dm && !r.party && cc[p] >= PREF_RUN && !over60Exempt(ctx, p, r)) over++;
       // run-length preferences depend only on continuous minutes, so plan-ahead counts them too
       cost += W.RUN * cc[p] / 30;
       if (r.party && cc[p] >= PARTY_RUN) cost += W.PARTY_FOURTH_ON;
       if (P[p].dm && !r.solo) cost += W.DM_PER_30 * len / 30;
       if (t === P[p].last && !P[p].dm) cost += W.EOST_MISSING;
     }
+    if (r.nobodyOff && over > 0) over--;            // the T1 holder who must stay may go to 90
+    cost += over * W.OVER60;
     if (r.wo && r.tReq && !woOn) cost += W.WO_MISS;   // nobody (WO) on, so T1 cannot be (WO)
     if (r.solo) {
       var L = r.soloLG, prevOn = cc[L] > 0, onNow = out[L] > 0;
@@ -716,7 +732,7 @@ var Engine = (function () {
 
     // Score assignment `a` from state `st`. Returns the new total cost; scratch holds the new values.
     function evaluate(st, a, handoverBad) {
-      var cost = st.cost + r.uncovered * W.UNCOVERED + (handoverBad ? W.HANDOVER : 0);
+      var cost = st.cost + r.uncovered * W.UNCOVERED + (handoverBad === 1 ? W.SWAP : handoverBad === 2 ? W.HANDOVER : 0);
       var leaversOff = 0, stayersOn = 0;
       for (var i = 0; i < pres.length; i++) {
         var p = pres[i], per = P[p], pr = st.role[p], rr = a[p];
@@ -726,7 +742,8 @@ var Engine = (function () {
           var c0 = wasOn ? st.consec[p] : 0, c1 = c0 + len;
           nc[p] = c1;
           if (c1 > MAX_POOLSIDE) cost += W.BREACH;                         // Rule 2
-          if (!per.dm && !sl.party && c0 >= PREF_RUN && !over60Exempt(ctx, p, r)) cost += W.OVER60;  // 60-min run
+          // 60-min run (a T1 holder who must stay on in a nobody-off slot may go to 90)
+          if (!per.dm && !sl.party && c0 >= PREF_RUN && !over60Exempt(ctx, p, r) && !(r.nobodyOff && pr === T1 && rr === T1)) cost += W.OVER60;
           cost += posCost(ctx, st, p, rr, r);                              // rotation, W/O, triples
           if (wasOn && st.p2[p] && poolOfRole(st.p2[p]) === poolOfRole(rr) && poolOfRole(pr) !== poolOfRole(rr)) ntri[p] = st.tri[p] + 1;
           np2[p] = wasOn ? pr : 0; no[p] = 0;
@@ -813,7 +830,7 @@ var Engine = (function () {
           if (!prevOn && !onNow && t !== P[L].last) continue;
         }
         // Plan-ahead figure for where this choice leads; skip it if the plan-ahead pass ruled it out.
-        var hard = 0;   // this slot's DM / breach / over-60 / EOST cost (part of what evaluate() will add)
+        var hard = 0, overN = 0;   // this slot's DM / breach / over-60 / EOST cost (part of what evaluate() will add)
         for (var g = 0; g < pres.length; g++) {
           var pg = pres[g];
           if (inSet[pg]) {
@@ -823,29 +840,38 @@ var Engine = (function () {
             if (P[pg].dm) { if (!r.solo) hard += W.DM_PER_30 * len / 30; }
             else {
               if (t === P[pg].last) hard += W.EOST_MISSING;
-              if (!sl.party && cg >= PREF_RUN && !over60Exempt(ctx, pg, r)) hard += W.OVER60;
+              if (!sl.party && cg >= PREF_RUN && !over60Exempt(ctx, pg, r)) overN++;
             }
           } else ccScratch[pg] = 0;
         }
+        hard += (r.nobodyOff && overN > 0 ? overN - 1 : overN) * W.OVER60;
         var hv = ctgNow.get(ccKey(ctx, t, ccScratch));
         if (hv == null) { if (!relax) continue; hv = 1e12; }
         // Hopeless already (far behind the best found this slot)? Skip without scoring it.
         if (st.cost + hard + hv > bestSeen + W.PRUNE_GAP) continue;
 
+        var dmIdle = false;   // a DM on shift with no position this slot (DMs never take breaks)
+        for (var d0 = 0; d0 < r.dms.length; d0++) if (!inSet[r.dms[d0]]) dmIdle = true;
         // Which person takes which position: rank every layout on its position costs, keep the best few.
         keptC.length = 0; keptP.length = 0; keptH.length = 0;
         for (var pi = 0; pi < perms.length; pi++) {
-          var perm = perms[pi], mtMask = 0, tmMask = 0, c = 0;
+          var perm = perms[pi], mt = false, tm = false, c = 0;
           for (var j = 0; j < k; j++) {
             var p = set[perm[j]], pos = fill[j], pr = st.role[p];
-            // Rule 3: no exchange of T1 and an M position between two people at the same boundary
-            // (A: Mx -> T1 while B: T1 -> Mx). A rotation round the circle is fine.
-            if (isM(pr) && pos === T1) mtMask |= 1 << pr;
-            if (pr === T1 && isM(pos)) tmMask |= 1 << pos;
+            // Rule 3 (pool handover): never leave a pool unwatched, so two people may not exchange
+            // pools at the same boundary (one M -> T1 while another T1 -> M) ...
+            if (isM(pr) && pos === T1) mt = true;
+            if (pr === T1 && isM(pos)) tm = true;
             c += pc[p * 8 + j];
           }
-          var hbad = (mtMask & tmMask) !== 0;
-          if (hbad) { if (!relax) continue; c += W.HANDOVER; }
+          var hbad = 0;
+          if (mt && tm) {
+            // ... unless a DM is in, holds no position and is not on break: the DM covers the gap.
+            // That swap is a last resort (cost SWAP), but cheaper than anyone passing 90.
+            if (dmIdle) { hbad = 1; c += W.SWAP; }
+            else if (relax) { hbad = 2; c += W.HANDOVER; }
+            else continue;
+          }
           var ins = keptC.length;
           while (ins > 0 && c < keptC[ins - 1]) ins--;           // ties keep the earlier layout
           if (ins < PERMS_KEPT) {
@@ -947,7 +973,7 @@ var Engine = (function () {
   function analyse(ctx, labels) {
     var P = ctx.people, slots = ctx.slots, req = ctx.req, S = slots.length;
     var f = { uncovered: [], uncoveredBySlot: [], breaches: [], wo: [], dm: [], handover: [], breaks: [],
-              noEost: [], samePos: [], extra: [], perPerson: [] };
+              noEost: [], samePos: [], extra: [], swaps: [], perPerson: [] };
 
     // Rule 1: coverage. Every open position (M1..Mk, T1) must be held.
     for (var t = 0; t < S; t++) {
@@ -1001,6 +1027,7 @@ var Engine = (function () {
         var l2 = L[t2];
         if (!isPool(l2) || L[t2 - 1] !== l2) continue;
         if (l2 === 'T1' && p.wo && req[t2].wo && req[t2 - 1].wo) continue;
+        if (l2 === 'T1' && req[t2].nobodyOff) continue;   // T1 holder stays while nobody is off
         rep.push(t2);
       }
       groupRanges(rep).forEach(function (g) {
@@ -1009,17 +1036,23 @@ var Engine = (function () {
       f.perPerson.push({ id: p.id, dm: p.dm, poolside: poolMin, triples: triples });
     });
 
-    // Rule 3: exchange of T1 and an M position between two people at the same boundary
+    // Rule 3 (pool handover): two people exchanging pools at the same boundary. Allowed only when
+    // a DM is in that slot with no position and not on break ("DM covers swap"); otherwise flagged.
     for (var t3 = 1; t3 < S; t3++) {
+      var mt = [], tm = [];
       P.forEach(function (p, i) {
-        var a = labels[i][t3 - 1];
-        if (!(poolOf(a) === 'M' && labels[i][t3] === 'T1')) return;
-        P.forEach(function (q, j) {
-          if (labels[j][t3 - 1] === 'T1' && labels[j][t3] === a) {
-            f.handover.push(fmt(slots[t3].start) + ': ' + p.id + ' ' + a + '->T1 while ' + q.id + ' T1->' + a);
-          }
-        });
+        var a = labels[i][t3 - 1], b = labels[i][t3];
+        if (poolOf(a) === 'M' && b === 'T1') mt.push(p.id + ' ' + a + '->T1');
+        if (a === 'T1' && poolOf(b) === 'M') tm.push(p.id + ' T1->' + b);
       });
+      if (!mt.length || !tm.length) continue;
+      var idleDM = P.some(function (p, i) {
+        var l = labels[i][t3];
+        return p.dm && (p.present[t3] || l) && !isPool(l) && l !== 'break';
+      });
+      var what = mt.concat(tm).join(', ');
+      if (idleDM) f.swaps.push('DM covers swap at ' + fmt(slots[t3].start) + ' (' + what + ')');
+      else f.handover.push(fmt(slots[t3].start) + ': ' + what + ' with no free DM to cover');
     }
 
     // Rule 5: Women's Only
@@ -1252,7 +1285,8 @@ if (typeof module !== 'undefined') module.exports = Engine;
     list("Women's Only cover", f.wo, state.ctx.req.some(function (r) { return r.wo; }) ? 'T1 is a (WO) lifeguard for every W/O slot.' : 'No W/O session.');
     list('DM on rotation', f.dm, 'DMs are off the grid.', true);
     list('Same position twice in a row', f.samePos, 'None: everyone changes position every slot.');
-    list('Handover (T1/M exchange in the same slot)', f.handover, 'None.');
+    list('Handover (pool swap with no free DM)', f.handover, 'None.');
+    list('DM covers swap', f.swaps, 'None.', true);
     list('Breaks', f.breaks, 'Every shift over 5 h has its 30-min break.');
     list('EOST', f.noEost, 'Every lifeguard has EOST in their last cell.', true);
     list('Extra hours (cells outside listed shifts)', f.extra, 'None.');
@@ -1277,6 +1311,7 @@ if (typeof module !== 'undefined') module.exports = Engine;
     if (!res.labels) { $('tableWrap').innerHTML = ''; $('flags').innerHTML = ''; state = null; $('status').textContent = 'Fix the inputs above.'; return; }
     state = { ctx: res.ctx, labels: res.labels, flags: res.flags, errors: res.errors, edited: res.labels.map(function () { return {}; }) };
     fillEditorOptions();
+    $('printTitle').textContent = $('dayType').options[$('dayType').selectedIndex].text;
     render();
     $('status').textContent = 'Built in ' + res.ms + ' ms. Click any cell to change it; edit initials and shift times in place. Flags update after each edit.';
   }
@@ -1376,7 +1411,8 @@ if (typeof module !== 'undefined') module.exports = Engine;
     var out = $('output');
     out.style.zoom = '';
     var tbl = document.querySelector('table.matrix');
-    var w = tbl ? tbl.offsetWidth : out.scrollWidth, h = out.scrollHeight;
+    var w = tbl ? tbl.offsetWidth : out.scrollWidth;
+    var h = (tbl ? tbl.offsetHeight : out.scrollHeight) + $('key').offsetHeight + 40;   // title + key + matrix
     var pageW = 1040, pageH = 730;   // A4/Letter landscape at 96 dpi minus margins
     var z = Math.min(1, pageW / w, pageH / h);
     out.style.zoom = String(z);
