@@ -18,7 +18,16 @@ const input = {
 const res = Engine.run(input);
 const { ctx, labels, flags } = res;
 const T = Engine.parseTime, isPool = Engine.isPool;
+console.log('TEST 1: TEST DAY');
 console.log(Engine.textMatrix(ctx, labels, flags));
+
+// TEST 2: the TEST DAY with L2 08:15-17:00 and L3 09:30-16:30 (parties 14:00, 15:00, 16:00)
+const input2 = Object.assign({}, input, {
+  staffText: 'DM, 06:00, 20:30\nL1, 06:00, 16:00\nL2, 08:15, 17:00\nL3, 09:30, 16:30\nL4, 13:00, 18:00\nL5, 14:00, 20:30\nL6, 14:00, 20:30'
+});
+const res2 = Engine.run(input2);
+console.log('\nTEST 2: L2 08:15-17:00, L3 09:30-16:30');
+console.log(Engine.textMatrix(res2.ctx, res2.labels, res2.flags));
 
 // ---------- helpers ----------
 const ids = ctx.people.map(p => p.id);
@@ -86,9 +95,9 @@ check('h. 17:00-17:30 T1 covered, MP closed, lifeguards on ISD', holder(h, 'T1')
   ctx.req[h].present.filter(i => !ctx.people[i].dm).every(i => labels[i][h] === 'T1' || labels[i][h] === 'ISD'),
   'T1=' + holder(h, 'T1'));
 
-// i: 17:30 M1 and T1 by L4-L6; L4 EOST where possible
+// i: 17:30 M1 and T1 by L4-L6 (L4 finishes before the last pool close, so no EOST)
 const i = slotAt('17:30');
-check('i. 17:30 M1+T1 by L4-L6, L4 EOST where possible', holder(i, 'M1').length === 1 && holder(i, 'T1').length === 1 &&
+check('i. 17:30 M1+T1 by L4-L6', holder(i, 'M1').length === 1 && holder(i, 'T1').length === 1 &&
   holder(i, 'M1').concat(holder(i, 'T1')).every(id => ['L4', 'L5', 'L6'].includes(id)), 'L4=' + L('L4', i));
 
 // j: 18:00-19:30 L5/L6 alternate on M1, DM off; EOST last cell where possible
@@ -104,7 +113,7 @@ const reps = [];
 ids.forEach((id, pi) => ctx.slots.forEach((s, t) => {
   const l = L(id, t);
   if (!t || !isPool(l) || l !== L(id, t - 1)) return;
-  if (l === 'T1' && ctx.req[t].nobodyOff) return;
+  if (l === 'T1' && Engine.nobodyOffAt(ctx, labels, t)) return;
   if (l === 'T1' && ctx.people[pi].wo && ctx.req[t].wo && ctx.req[t - 1].wo) return;
   reps.push(id);
 }));
@@ -117,7 +126,7 @@ check('k. no same position twice in a row except T1 holder (nobody off) / (WO) o
   const bad = [];
   let swaps = 0;
   ctx.slots.forEach((s, t) => {
-    if (!t || !ctx.req[t].nobodyOff) return;
+    if (!t || !Engine.nobodyOffAt(ctx, labels, t)) return;
     const mt = ids.filter(id => /^M/.test(L(id, t - 1) || '') && L(id, t) === 'T1');
     const tm = ids.filter(id => L(id, t - 1) === 'T1' && /^M/.test(L(id, t) || ''));
     if (!mt.length || !tm.length) return;
@@ -201,6 +210,77 @@ check('m. no run over 60 outside the party window', over.length === 0, over.join
     `early: ${late.join(',') || 'none'}; 14:10 start -> ${first1410}`);
 }
 
+// u: test 2: nobody on the same pool > 60 min unless flagged; 16:00-17:00 has 1 to 3 DM slots
+{
+  const c2 = res2.ctx, L2 = res2.labels, f2 = res2.flags;
+  const unflagged = [];
+  c2.people.forEach((p, pi) => {
+    let pool = null, run = 0;
+    c2.slots.forEach((s, t) => {
+      const l = L2[pi][t], pl = l === 'T1' ? 'T' : (/^M\d$/.test(l || '') ? 'M' : null);
+      run = pl && pl === pool ? run + s.len : (pl ? s.len : 0);
+      pool = pl;
+      if (run > 60 && !f2.samePool.some(x => x.startsWith(p.id + ' '))) unflagged.push(p.id + '@' + Engine.fmt(s.start));
+    });
+  });
+  const dmi = c2.people.findIndex(p => p.dm);
+  const win = c2.slots.map((s, t) => t).filter(t => c2.slots[t].start >= T('16:00') && c2.slots[t].start < T('17:00'));
+  const dmSlots = win.filter(t => isPool(L2[dmi][t])).length;
+  check('u. test 2: no same pool > 60 min unless flagged; 16:00-17:00 has 1-3 DM slots',
+    !unflagged.length && dmSlots >= 1 && dmSlots <= 3 && !f2.uncovered.length && !f2.breaches.length,
+    `unflagged: ${unflagged.join(' ') || 'none'}; DM slots 16:00-17:00: ${dmSlots}; flagged runs: ${f2.samePool.length}`);
+}
+
+// v: ISU and ISD never exceed 60 min; the rest of a longer gap is blank
+{
+  const longIn = Object.assign({}, input, { mpWindows: '06:30-19:30', mpPartyClose: '12:30', mpReopen: '18:30' });
+  const lr = Engine.run(longIn);
+  const problems = [];
+  [[res.ctx, res.labels, 'test 1'], [res2.ctx, res2.labels, 'test 2'], [lr.ctx, lr.labels, 'long gaps']].forEach(([c, Ls, name]) => {
+    Ls.forEach((row, pi) => {
+      let run = 0, task = null;
+      c.slots.forEach((s, t) => {
+        const l = row[t];
+        if (l === 'ISU' || l === 'ISD') { run = l === task ? run + s.len : s.len; task = l; if (run > 60) problems.push(name + ' ' + c.people[pi].id + ' ' + l + ' > 60'); }
+        else { run = 0; task = null; }
+      });
+    });
+  });
+  // in the long-gap day: 13:30-14:00 (after 60 min of ISU) and 18:00-18:30 (after 60 min of ISD) are blank for non-T1 lifeguards
+  const blankAt = hh => { const t = lr.ctx.slots.findIndex(s => s.start === T(hh));
+    return lr.ctx.req[t].present.filter(i => !lr.ctx.people[i].dm && lr.labels[i][t] !== 'T1').every(i => lr.labels[i][t] === ''); };
+  const isuAt = hh => { const t = lr.ctx.slots.findIndex(s => s.start === T(hh)); return lr.ctx.req[t].task; };
+  check('v. ISU and ISD never exceed 60 min; rest of a longer gap blank', !problems.length && isuAt('12:30') === 'ISU' &&
+    isuAt('13:00') === 'ISU' && blankAt('13:30') && isuAt('17:00') === 'ISD' && isuAt('17:30') === 'ISD' && blankAt('18:00'),
+    `long gaps: ISU 12:30-13:30, 13:30 blank; ISD 17:00-18:00, 18:00 blank; problems: ${problems.join(', ') || 'none'}`);
+}
+
+// w: EOST only in the last cell of closers (shift ends at or after the last pool close); none for others or the DM
+function eostProblems(c, Ls, f) {
+  const out = [];
+  c.people.forEach((p, pi) => Ls[pi].forEach((l, t) => {
+    if (l === 'EOST' && !(p.closer && t === p.last)) out.push(p.id + '@' + Engine.fmt(c.slots[t].start));
+  }));
+  c.people.forEach((p, pi) => {
+    if (p.closer && Ls[pi][p.last] !== 'EOST' && !f.noEost.some(x => x.startsWith(p.id + ' '))) out.push(p.id + ' closer without EOST, not flagged');
+  });
+  return out;
+}
+{
+  const pr = eostProblems(ctx, labels, flags).concat(eostProblems(res2.ctx, res2.labels, res2.flags));
+  const closers = ctx.people.filter(p => p.closer).map(p => p.id).join(',');
+  check('w. EOST only in closers\' last cell; none for early finishers or the DM', !pr.length && closers === 'L5,L6',
+    `last pool close ${Engine.fmt(ctx.lastClose)}; closers ${closers}; problems: ${pr.join(' ') || 'none'}`);
+}
+
+// x (engine part): weekday, closer finishing 22:30 gets EOST in their last cell
+const wkIn = { dayType: 'monday', centreOpen: '05:00', centreClose: '22:30', mpWindows: '05:15-21:30', tpWindows: '',
+  staffText: 'DM, 05:00, 22:30\nA1, 05:00, 13:30\nA2, 05:00, 13:30\nA3, 13:30, 22:30\nA4, 13:30, 22:30' };
+const wk = Engine.run(wkIn);
+const wkCloser = wk.ctx.people.filter(p => p.closer);
+const xEngine = wkCloser.length === 2 && wkCloser.every(p => wk.labels[wk.ctx.people.indexOf(p)][p.last] === 'EOST') &&
+  !eostProblems(wk.ctx, wk.labels, wk.flags).length && !wk.flags.uncovered.length;
+
 (async () => {
   // s, t: browser checks (headless Chromium via Playwright, if available)
   let pw = null;
@@ -208,6 +288,7 @@ check('m. no run over 60 outside the party window', over.length === 0, over.join
   if (!pw) {
     check('s. printed output = title, key and matrix only', false, 'SKIPPED: playwright not installed');
     check('t. no network requests or external resources', false, 'SKIPPED: playwright not installed');
+    check('x. weekday closer EOST; presets save/restore without staff', false, 'SKIPPED: playwright not installed');
   } else {
     const browser = await pw.chromium.launch();
     const page = await browser.newPage();
@@ -215,6 +296,32 @@ check('m. no run over 60 outside the party window', over.length === 0, over.join
     const requests = [];
     page.on('request', r => { if (r.url() !== fileUrl) requests.push(r.url()); });
     await page.goto(fileUrl);
+    // start state: today's day selected, staff box empty, no matrix yet
+    const start = await page.evaluate(() => ({ day: document.getElementById('dayType').value, staff: document.getElementById('staffText').value,
+      table: !!document.querySelector('table.matrix') }));
+    const today = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'][new Date().getDay()];
+
+    // x (browser part): save Monday times, switch days, come back, reset; staff never stored
+    await page.selectOption('#dayType', 'monday');
+    await page.fill('#staffText', 'ZZ, 09:00, 17:00');
+    await page.fill('#centreOpen', '05:30');
+    await page.fill('#mpWindows', '05:45-21:00');
+    await page.click('#saveDefaults');
+    await page.selectOption('#dayType', 'tuesday');
+    const tue = await page.inputValue('#centreOpen');
+    await page.selectOption('#dayType', 'monday');
+    const monSaved = [await page.inputValue('#centreOpen'), await page.inputValue('#mpWindows')];
+    const stored = await page.evaluate(() => Object.keys(localStorage).map(k => k + '=' + localStorage.getItem(k)).join(' | '));
+    await page.click('#resetDefaults');
+    const monReset = [await page.inputValue('#centreOpen'), await page.inputValue('#mpWindows')];
+    const xBrowser = tue === '05:00' && monSaved.join() === '05:30,05:45-21:00' && monReset.join() === '05:00,05:15-21:30' &&
+      !/ZZ|09:00|17:00|staff/i.test(stored);
+    check('x. weekday closer EOST; presets save/restore without staff', xEngine && xBrowser,
+      `closers ${wkCloser.map(p => p.id + ' last=' + wk.labels[wk.ctx.people.indexOf(p)][p.last]).join(', ')}; saved Mon ${monSaved.join(' ')}, ` +
+      `Tue ${tue}, after reset ${monReset.join(' ')}; stored: ${stored || 'nothing'}`);
+
+    // s: load the example day, then print
+    await page.click('#loadExample');
     await page.waitForSelector('table.matrix');
     await page.emulateMedia({ media: 'print' });
     await page.evaluate(() => window.dispatchEvent(new Event('beforeprint')));
@@ -239,6 +346,8 @@ check('m. no run over 60 outside the party window', over.length === 0, over.join
     const externalRefs = (html.match(/(?:src|href)\s*=\s*["'](?!#)[^"']+|url\(\s*["']?(?!data:)[^)"']+|https?:\/\/[^\s"'<>)]+/gi) || []);
     check('t. no network requests or external resources', !requests.length && !externalRefs.length,
       `requests: ${requests.join(', ') || 'none'}; external references in file: ${externalRefs.join(', ') || 'none'}`);
+    check('   start state: today\'s day, empty staff box, no matrix', start.day === today && start.staff === '' && !start.table,
+      `day ${start.day}, staff "${start.staff}", matrix ${start.table}`);
     await browser.close();
   }
 
