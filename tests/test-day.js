@@ -34,8 +34,18 @@ const input3 = { dayType: 'monday', centreOpen: '05:00', centreClose: '22:30', m
   tpWindows: '12:00-13:00, 15:30-20:30', woSessions: '19:30-20:30',
   staffText: 'DM, 06:00, 20:30\nL1, 05:00, 14:00\nL2, 09:00, 17:00\nL3, 14:00, 22:30\nL4 (WO), 17:00, 22:00\nL5 (WO), 18:00, 21:30' };
 const res3 = Engine.run(input3);
-console.log((SHOW_ALL ? '\n' : '') + 'TEST 3: weekday, W/O 19:30-20:30');
-console.log(Engine.textMatrix(res3.ctx, res3.labels, res3.flags));
+if (SHOW_ALL) { console.log('\nTEST 3: weekday, W/O 19:30-20:30'); console.log(Engine.textMatrix(res3.ctx, res3.labels, res3.flags)); }
+
+// TEST 4 (batch 5): Tuesday, both styles
+const input4 = { dayType: 'tuesday', centreOpen: '05:00', centreClose: '22:30', mpWindows: '05:15-21:30',
+  tpWindows: '7:30-9:30, 10:30-13:00, 14:30-15:00', woSessions: '',
+  staffText: 'DM, 05:00, 22:30\nL1, 05:00, 14:00\nL2, 08:00, 13:30\nL3, 14:00, 22:30\nL4, 14:00, 17:30\nL5, 16:00, 21:00' };
+const both4 = Engine.runBoth(input4);
+['smooth', 'lean'].forEach((st, k) => {
+  const r = both4[st];
+  console.log((SHOW_ALL || k ? '\n' : '') + 'TEST 4 (Tuesday): ' + r.style);
+  console.log(Engine.textMatrix(r.ctx, r.labels, r.flags));
+});
 
 // ---------- helpers ----------
 const ids = ctx.people.map(p => p.id);
@@ -307,6 +317,55 @@ const xEngine = wkCloser.length === 2 && wkCloser.every(p => wk.labels[wk.ctx.pe
     `T1: ${holders.join(', ')}; bad entry "19:30" -> hint, no W/O session`);
 }
 
+// Batch 5 checks on both styles
+{
+  const at = (r, id, hh) => { const t = r.ctx.slots.findIndex(s => s.start === T(hh)); const i = r.ctx.people.findIndex(p => p.id === id); return r.labels[i][t]; };
+  const styles = ['smooth', 'lean'].map(st => both4[st]);
+  // aa: T1 only inside 07:30-09:30, 10:30-13:00, 14:30-15:00 (both styles)
+  const inTP = s => (s.start >= T('07:30') && s.start < T('09:30')) || (s.start >= T('10:30') && s.start < T('13:00')) || (s.start >= T('14:30') && s.start < T('15:00'));
+  const aaBad = [];
+  styles.forEach(r => r.labels.forEach((row, i) => row.forEach((l, t) => { if (l === 'T1' && !inTP(r.ctx.slots[t])) aaBad.push(r.ctx.people[i].id + '@' + Engine.fmt(r.ctx.slots[t].start)); })));
+  const tpCovered = styles.every(r => r.ctx.slots.every((s, t) => !inTP(s) || r.labels.some(row => row[t] === 'T1')));
+  check('aa. T1 only in 07:30-09:30, 10:30-13:00, 14:30-15:00 (both styles)', !aaBad.length && tpCovered && styles.every(r => !r.errors.length),
+    `outside: ${aaBad.join(' ') || 'none'}; every TP slot covered: ${tpCovered}`);
+  // bb: L4 on a position at 14:30, DM off at 14:30 (both styles)
+  check('bb. L4 on a position at 14:30, DM off at 14:30 (both styles)', styles.every(r => isPool(at(r, 'L4', '14:30')) && !isPool(at(r, 'DM', '14:30'))),
+    styles.map(r => r.style.split(' ')[0] + ': L4=' + at(r, 'L4', '14:30') + ' DM=' + (at(r, 'DM', '14:30') || '-')).join('; '));
+  // cc: L1's last cell (13:30) is M1, DM off at 13:30 (both styles)
+  check('cc. L1 last cell 13:30 is M1, DM off at 13:30 (both styles)', styles.every(r => at(r, 'L1', '13:30') === 'M1' && !isPool(at(r, 'DM', '13:30')) &&
+    r.ctx.slots[r.ctx.people.find(p => p.id === 'L1').last].start === T('13:30')),
+    styles.map(r => r.style.split(' ')[0] + ': L1=' + at(r, 'L1', '13:30') + ' DM=' + (at(r, 'DM', '13:30') || '-')).join('; '));
+  // dd: Smooth has no same-position doubles unless listed in the flags
+  const sm = both4.smooth, dd = [];
+  sm.labels.forEach((row, i) => row.forEach((l, t) => {
+    if (!t || !isPool(l) || l !== row[t - 1]) return;
+    if (l === 'T1' && Engine.nobodyOffAt(sm.ctx, sm.labels, t)) return;   // T1 holder stays while nobody is off (k)
+    if (!sm.flags.samePos.some(x => x.startsWith(sm.ctx.people[i].id + ' '))) dd.push(sm.ctx.people[i].id + '@' + Engine.fmt(sm.ctx.slots[t].start));
+  }));
+  check('dd. Smooth: no same-position doubles unless flagged', !dd.length, `unflagged: ${dd.join(' ') || 'none'}; flagged: ${sm.flags.samePos.length}`);
+  // ee (engine part): each summary matches its matrix, recomputed here independently
+  const recount = r => {
+    let dm = 0, tri = 0, dbl = 0, longest = 0; const idle = [];
+    r.ctx.people.forEach((p, i) => {
+      const row = r.labels[i]; let run = 0, id = 0, mx = 0;
+      row.forEach((l, t) => {
+        if (isPool(l)) { if (p.dm) dm++; run += r.ctx.slots[t].len; longest = Math.max(longest, run);
+          if (t && row[t - 1] === l) dbl++;
+          const pool = x => x === 'T1' ? 'T' : 'M';
+          if (t > 1 && isPool(row[t - 1]) && isPool(row[t - 2]) && pool(row[t - 2]) === pool(l) && pool(row[t - 1]) !== pool(l)) tri++;
+        } else run = 0;
+        if (!p.dm && p.present[t] && l === '' && r.ctx.req[t].total) { id += r.ctx.slots[t].len; mx = Math.max(mx, id); } else id = 0;
+      });
+      if (!p.dm) idle.push(p.id + ' ' + mx);
+    });
+    return { dm, tri, dbl, longest, idle: idle.join(', ') };
+  };
+  global.eeEngine = styles.map(r => { const c = recount(r), sm2 = r.flags.summary;
+    return c.dm === sm2.dmSlots && c.tri === sm2.triples && c.dbl === sm2.doubles && c.longest === sm2.longestRun &&
+      r.flags.summary.text.endsWith('longest idle: ' + c.idle); }).every(Boolean);
+  global.eeText = styles.map(r => r.style.split(' ')[0] + ': ' + r.flags.summary.text).join(' | ');
+}
+
 (async () => {
   // s, t: browser checks (headless Chromium via Playwright, if available)
   let pw = null;
@@ -315,6 +374,7 @@ const xEngine = wkCloser.length === 2 && wkCloser.every(p => wk.labels[wk.ctx.pe
     check('s. printed output = title, key and matrix only', false, 'SKIPPED: playwright not installed');
     check('t. no network requests or external resources', false, 'SKIPPED: playwright not installed');
     check('x. weekday closer EOST; presets save/restore without staff', false, 'SKIPPED: playwright not installed');
+    check('ee. each tab\'s summary line matches its matrix', false, 'SKIPPED: playwright not installed');
   } else {
     const browser = await pw.chromium.launch();
     const page = await browser.newPage();
@@ -345,6 +405,25 @@ const xEngine = wkCloser.length === 2 && wkCloser.every(p => wk.labels[wk.ctx.pe
     check('x. weekday closer EOST; presets save/restore without staff', xEngine && xBrowser,
       `closers ${wkCloser.map(p => p.id + ' last=' + wk.labels[wk.ctx.people.indexOf(p)][p.last]).join(', ')}; saved Mon ${monSaved.join(' ')}, ` +
       `Tue ${tue}, after reset ${monReset.join(' ')}; stored: ${stored || 'nothing'}`);
+
+    // ee (browser part): enter the Tuesday test, check both tabs' summary lines against the shown matrix
+    await page.selectOption('#dayType', 'tuesday');
+    for (const [k, v] of Object.entries({ centreOpen: '05:00', centreClose: '22:30', mpWindows: '05:15-21:30', tpWindows: '7:30-9:30, 10:30-13:00, 14:30-15:00', woSessions: '' })) await page.fill('#' + k, v);
+    await page.fill('#staffText', input4.staffText);
+    await page.click('#buildBtn');
+    await page.waitForSelector('table.matrix');
+    const tabCheck = [];
+    for (const st of ['smooth', 'lean']) {
+      await page.click('#tabs .tab[data-style="' + st + '"]');
+      const shown = await page.evaluate(() => {
+        const rows = Array.from(document.querySelectorAll('table.matrix tbody tr')).filter(tr => !tr.classList.contains('unc'));
+        return { summary: document.getElementById('summary').textContent,
+                 dm: rows.filter(tr => tr.querySelector('input.fdm').checked).map(tr => Array.from(tr.querySelectorAll('td.cell')).filter(td => /^(M\d|T1)/.test(td.textContent)).length).reduce((a, b) => a + b, 0) };
+      });
+      const expected = both4[st].flags.summary.text;
+      tabCheck.push(shown.summary === expected && new RegExp('DM slots ' + shown.dm + ' ').test(shown.summary));
+    }
+    check('ee. each tab\'s summary line matches its matrix', global.eeEngine && tabCheck.every(Boolean), global.eeText);
 
     // s: load the example day, then print
     await page.click('#loadExample');

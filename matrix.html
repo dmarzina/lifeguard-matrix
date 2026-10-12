@@ -67,6 +67,10 @@
   table.matrix button.del { padding: 0 4px; font-size: 10px; line-height: 14px; margin-left: 2px; }
   #addRow { margin-top: 6px; }
   .presetBtns button { display: block; margin-top: 4px; font-size: 11px; padding: 3px 8px; }
+  .tabs { display: flex; gap: 2px; margin-bottom: 0; }
+  .tabs .tab { background: #eee; color: #333; border: 1px solid #bbb; border-bottom: none; border-radius: 4px 4px 0 0; }
+  .tabs .tab.active { background: #7b0000; color: #fff; border-color: #7b0000; }
+  .summary { border-top: 3px solid #7b0000; padding: 4px 0 8px; font-size: 12px; color: #333; }
   #printTitle { display: none; font-size: 16px; font-weight: bold; margin: 0 0 6px; }
   .c-blank { background: #fff; }
   tr.unc td.cell { cursor: default; }
@@ -155,6 +159,11 @@
     <button id="printBtn" class="secondary">Print</button>
     <span id="status"></span>
   </div>
+  <div id="tabs" class="tabs no-print">
+    <button type="button" data-style="smooth" class="tab active">Smooth (DM helps)</button>
+    <button type="button" data-style="lean" class="tab">Lean (DM off)</button>
+  </div>
+  <div id="summary" class="summary no-print"></div>
   <div id="printTitle"></div>
   <div class="key" id="key"></div>
   <div class="tablewrap" id="tableWrap"></div>
@@ -199,7 +208,7 @@ var Engine = (function () {
   var BREAK_EDGE = 90;     // "middle of the shift": no break in the first or last 90 min of a shift.
   var LEAVER_WINDOW = 60;  // Pref 5: someone is "finishing" during their final 60 minutes.
   var PARTY_RUN = 60;      // Party window: going on after 60+ continuous minutes = 4th 20-min slot in a row.
-  var BEAM_WIDTH = 100;    // How many partial rotas the search keeps per slot.
+  var BEAM_WIDTH = 60;     // How many partial rotas the search keeps per slot.
   var PLAN_CAP = 20000;    // Safety cap on situations per slot in the plan-ahead pass.
   var PERMS_KEPT = 3;      // Position layouts (who is M1/M2/M3/T1) scored in full per choice of who is on.
 
@@ -222,6 +231,10 @@ var Engine = (function () {
     BREACH: 1e6,           // Rule 2: a slot that takes someone past 90 continuous minutes
     HANDOVER: 1e6,         // Rule 3: only used if every option breaks the handover rule
     SWAP: 5e5,             // Pool swap covered by an idle DM: last resort, but before anyone passes 90
+    DM_IDLE: 4e5,          // Near-hard: DM on a position while a lifeguard is idle and rested (flagged)
+    START_IDLE: 3e5,       // Near-hard: lifeguard off for both of their first two counting slots (flagged)
+    END_IDLE: 3e5,         // Near-hard: lifeguard off for more than one slot before their last cell (flagged)
+    END_LAST: 2e5,         // Near-hard: a non-closer's last cell is not a position (flagged)
     WO_MISS: 3e5,          // Rule 5: T1 during a W/O session is not a (WO) lifeguard
     SAME_POOL: 1e5,        // (a) per slot on the same pool after 60 continuous minutes on it (> 3 DM slots)
     NOBODY_OFF: 7e4,       // (b) per slot where every lifeguard on shift is on a position, from the second such
@@ -256,6 +269,35 @@ var Engine = (function () {
     // Pref 7: shifts usually start on a rotation
     START_OFF: 3
   };
+
+  /*
+   * TWO STYLES. The scheduler runs once per style; each style overrides some of the weights above.
+   * Both keep every hard rule and the near-hard rules (DM_IDLE, START_IDLE, END_IDLE, END_LAST).
+   *  - smooth: DM slots are cheap and may run up to 3 in a row; triples (MP-TP-MP / TP-MP-TP) and
+   *            same-position doubles are heavily penalised; runs of 60 minutes or less strongly preferred.
+   *            One lifeguard + DM on one pool alternate every slot.
+   *  - lean:   DM slots are expensive: used only to avoid an uncovered pool or a run over 90 minutes.
+   *            Triples and doubles are allowed (tiny costs).
+   */
+  var STYLES = {
+    smooth: {
+      label: 'Smooth (DM helps)', soloAlternate: true,
+      w: { DM_PER_30: 2e4, DM_RUN4: 2e5, DM_REPEAT: 50, TRIPLE_FIRST: 3e4, TRIPLE_REPEAT: 6e4, SAME_POS: 3e4, SAME_POS3: 3e4, OVER60: 5e4 }
+    },
+    lean: {
+      label: 'Lean (DM off)', soloAlternate: false,
+      w: { DM_PER_30: 5e5, DM_RUN4: 0, TRIPLE_FIRST: 10, TRIPLE_REPEAT: 20, SAME_POS: 50, SAME_POS3: 100, OVER60: 5e4 }
+    }
+  };
+  var BASE_W = JSON.parse(JSON.stringify(W));
+  BASE_W.DM_RUN4 = 0;   // DM_RUN4: a DM's 4th slot in a row (smooth only)
+  BASE_W.DM_REPEAT = 0; // DM_REPEAT: small cost for a DM slot straight after another (smooth: only when needed)
+  function applyStyle(name) {
+    var st = STYLES[name] || STYLES.smooth;
+    Object.keys(BASE_W).forEach(function (k) { W[k] = BASE_W[k]; });
+    Object.keys(st.w).forEach(function (k) { W[k] = st.w[k]; });
+    return st;
+  }
 
   // Role codes used inside the search. 1..6 = M1..M6, 7 = T1.
   var X = 0, T1 = 7, O = 8, B = 9, E = 10;   // absent, T1, off, break, EOST
@@ -438,6 +480,8 @@ var Engine = (function () {
 
     var ctx = {
       errors: errors, input: input, slots: slots, req: req, partyM: partyM,
+      style: STYLES[input.style] ? input.style : 'smooth',
+      soloAlternate: (STYLES[input.style] || STYLES.smooth).soloAlternate,
       people: staff.map(function (s) { return { id: s.id, dm: s.dm, wo: s.wo, start: s.start, end: s.end }; }),
       P0: P0, P1: P1, setup: setup, setdown: setdown, mpSegs: mpSegs, tpWins: tpWins, woWins: woWins, woError: woError,
       // Last pool close, read from the windows entered: lifeguards finishing at or after it are closers (EOST).
@@ -480,6 +524,13 @@ var Engine = (function () {
       p.mid = (p.start + p.end) / 2;
       p.needsBreak = !p.dm && (p.end - p.start) > BREAK_OVER;   // DMs get no break (they are off-grid)
       p.closer = !p.dm && ctx.lastClose >= 0 && p.end >= ctx.lastClose;   // only closers get EOST
+      // Start/end of shift rules count only slots where a pool is open.
+      p.startSlots = []; p.endT = -1;
+      for (var t = p.first; t >= 0 && t <= p.last; t++) {
+        if (!ctx.req[t].total) continue;
+        if (p.startSlots.length < 2) p.startSlots.push(t);
+        p.endT = t;
+      }
     });
     ctx.anyWO = people.some(function (p) { return p.wo; });
     ctx.req.forEach(function (r, t) {
@@ -491,7 +542,7 @@ var Engine = (function () {
       r.uncovered = Math.max(0, r.total - present.length);
       r.woCount = present.filter(function (i) { return people[i].wo; }).length;
       // Pref 3: exactly one lifeguard + a DM and one position -> they alternate, lifeguard first.
-      r.solo = r.total === 1 && lgs.length === 1 && dms.length >= 1;
+      r.solo = ctx.soloAlternate !== false && r.total === 1 && lgs.length === 1 && dms.length >= 1;
       r.soloLG = lgs.length === 1 ? lgs[0] : -1;
       // Positions filled, in priority M1, T1, M2, M3 (if short of bodies the rest are uncovered,
       // so an open pool keeps at least one lifeguard if at all possible).
@@ -500,10 +551,15 @@ var Engine = (function () {
       if (r.tReq) prio.push(T1);
       for (var k = 2; k <= r.mReq; k++) prio.push(k);
       r.fill = prio.slice(0, Math.min(prio.length, present.length));
+      r.lgsOutnumber = lgs.length > r.total;   // more lifeguards than open positions
       // Every lifeguard in is needed on a position unless a DM steps in.
       r.lgsAllNeeded = r.total > 0 && lgs.length > 0 && lgs.length <= r.fill.length;
       r.dms = dms;
       r.lgs = lgs;
+    });
+    // Start of shift: exempt when lifeguards outnumber the open positions in both counting slots.
+    people.forEach(function (p) {
+      p.startExempt = p.dm || !p.startSlots.length || p.startSlots.every(function (t) { return ctx.req[t].lgsOutnumber; });
     });
   }
 
@@ -667,6 +723,17 @@ var Engine = (function () {
     if (noOff && over > 0) over--;                  // the T1 holder who must stay may go to 90
     cost += over * W.OVER60;
     if (r.wo && r.tReq && !woOn) cost += W.WO_MISS;   // nobody (WO) on, so T1 cannot be (WO)
+    // Start / end of shift rules (they depend only on who is on, so plan-ahead counts them too)
+    for (var q = 0; q < r.lgs.length; q++) {
+      var lg = r.lgs[q], per = P[lg];
+      if (out[lg] > 0) continue;                                    // on a position
+      if (t === per.last && t === per.endT && !per.closer) cost += W.END_LAST;
+      if (!per.startExempt) {
+        var ss = per.startSlots;
+        if (ss.length === 1 && t === ss[0]) cost += W.START_IDLE;
+        if (ss.length === 2 && t === ss[1] && ss[0] === t - 1 && !(cc[lg] > 0)) cost += W.START_IDLE;
+      }
+    }
     if (r.solo) {
       var L = r.soloLG, prevOn = cc[L] > 0, onNow = out[L] > 0;
       if (prevOn && onNow) return -1;
@@ -785,7 +852,7 @@ var Engine = (function () {
     // Score assignment `a` from state `st`. Returns the new total cost; scratch holds the new values.
     function evaluate(st, a, handoverBad) {
       var cost = st.cost + r.uncovered * W.UNCOVERED + (handoverBad === 1 ? W.SWAP : handoverBad === 2 ? W.HANDOVER : 0);
-      var leaversOff = 0, stayersOn = 0;
+      var leaversOff = 0, stayersOn = 0, dmOn = false, idleRested = false;
       // Nobody off this slot: every lifeguard on shift holds a position.
       var noOff = r.total > 0 && r.lgs.length > 0;
       for (var z = 0; z < r.lgs.length && noOff; z++) if (!isOn(a[r.lgs[z]])) noOff = false;
@@ -807,6 +874,9 @@ var Engine = (function () {
           cost += W.RUN * c0 / 30 + W.CUM * (st.cum[p] / per.shiftLen) * (len / 30);   // Pref 2
           ncum[p] = st.cum[p] + len;
           if (per.dm && !r.solo) cost += W.DM_PER_30 * len / 30;            // Rule 4
+          if (per.dm && c0 >= 3 * len) cost += W.DM_RUN4;                   // smooth: DM at most 3 slots in a row
+          if (per.dm && wasOn) cost += W.DM_REPEAT;                         // smooth: consecutive DM slots only when needed
+          if (per.dm) dmOn = true;
           if (sl.party) {                                                   // Pref 6
             if ((pr === O || pr === B) && st.offRun[p] === 1 && prevParty) cost += W.PARTY_SINGLE_OFF;
             if (c0 >= PARTY_RUN) cost += W.PARTY_FOURTH_ON;
@@ -833,7 +903,30 @@ var Engine = (function () {
         // The break is charged as a debt on the first cell and refunded when it is taken, so the
         // search sees an unplaced break straight away rather than at the end of the shift.
         if (t === per.first && per.needsBreak) cost += W.BREAK_MISSING;
+        if (per.dm) continue;
+        // Idle and rested: in shift, plain off (not break / ISU / ISD / EOST), not the final cell,
+        // and no position in the previous slot (or this is their first slot). A lifeguard off during
+        // their first two counting slots also counts: a DM covering is never why they are off then.
+        if (rr === O && !r.task && t !== per.last && (!wasOn || per.startSlots.indexOf(t) >= 0)) idleRested = true;
+        // START OF SHIFT: on a position in at least one of the first two counting slots.
+        if (!per.startExempt) {
+          var ss = per.startSlots;
+          if (ss.length === 1 && t === ss[0] && !on) cost += W.START_IDLE;
+          if (ss.length === 2 && t === ss[1] && !on && ss[0] === t - 1 && !wasOn) cost += W.START_IDLE;
+        }
+        // END OF SHIFT: never off for more than one slot before the last cell; a non-closer's last
+        // cell is a position (a closer's is EOST). Slots after the last pool close do not count.
+        if (t === per.endT) {
+          var offBefore = (!wasOn && pr !== X) ? st.offRun[p] : 0;
+          if (t === per.last) {
+            if (!per.closer && !on) cost += W.END_LAST;
+            if (offBefore > 1) cost += W.END_IDLE;
+          } else if (!on && 1 + offBefore > 1) cost += W.END_IDLE;
+        }
       }
+      // NO DM WHILE A LIFEGUARD IS IDLE: a DM on a position while a lifeguard is idle and rested,
+      // unless there are fewer lifeguards than open positions (near-hard; flagged).
+      if (dmOn && idleRested && r.lgs.length >= r.total) cost += W.DM_IDLE;
       cost += W.LEAVER * leaversOff * stayersOn;                              // Pref 5
       return cost;
     }
@@ -1041,7 +1134,7 @@ var Engine = (function () {
   function analyse(ctx, labels) {
     var P = ctx.people, slots = ctx.slots, req = ctx.req, S = slots.length;
     var f = { uncovered: [], uncoveredBySlot: [], breaches: [], wo: [], dm: [], handover: [], breaks: [],
-              noEost: [], samePos: [], samePool: [], extra: [], swaps: [], perPerson: [] };
+              noEost: [], samePos: [], samePool: [], extra: [], swaps: [], dmIdle: [], startEnd: [], perPerson: [] };
     var noOffAt = slots.map(function (sl, t) { return nobodyOffAt(ctx, labels, t); });
 
     // Rule 1: coverage. Every open position (M1..Mk, T1) must be held.
@@ -1165,11 +1258,63 @@ var Engine = (function () {
       for (var t = 0; t < S; t++) {
         if (!isPool(labels[i][t])) continue;
         items.push({ t: t, reason: dmReason(ctx, labels, i, t) });
+        // NO DM WHILE A LIFEGUARD IS IDLE: list every exception
+        var r4 = req[t];
+        if (r4.lgs.length >= r4.total) {
+          var idle = r4.lgs.filter(function (q) { return idleRestedAt(ctx, labels, q, t); });
+          if (idle.length) f.dmIdle.push(p.id + ' ' + labels[i][t] + ' at ' + fmt(slots[t].start) + ' while ' +
+            idle.map(function (q) { return P[q].id; }).join(', ') + ' idle and rested (no other arrangement kept everyone within the hard rules)');
+        }
       }
       // one line per DM slot
       items.forEach(function (it) { f.dm.push(p.id + ' ' + range(slots, it.t, it.t) + ' ' + labels[i][it.t] + ': ' + it.reason); });
     });
+    // START / END OF SHIFT (counting only slots with a pool open)
+    P.forEach(function (p, i) {
+      if (p.dm) return;
+      var L = labels[i], ss = p.startSlots;
+      if (!p.startExempt && ss.length && ss.every(function (t) { return !isPool(L[t]); })) {
+        f.startEnd.push(p.id + ': no position in the first ' + (ss.length === 2 ? 'two slots' : 'slot') + ' (' + range(slots, ss[0], ss[ss.length - 1]) + ')');
+      }
+      if (p.endT < 0) return;
+      var k = p.endT === p.last ? p.endT - 1 : p.endT, off = 0;
+      while (k >= p.first && !isPool(L[k]) && L[k] !== 'EOST') { off++; k--; }
+      if (off > 1) f.startEnd.push(p.id + ': off for ' + off + ' slots before the last cell');
+      if (p.endT === p.last && !p.closer && !isPool(L[p.last])) f.startEnd.push(p.id + ': last cell ' + fmt(slots[p.last].start) + ' is not a position');
+    });
+    f.summary = summarise(ctx, labels);
     return f;
+  }
+
+  // Idle and rested in slot t (see the scheduling rule): in shift, plain off, not the final cell,
+  // and no position in the previous slot, or in their first two counting slots.
+  function idleRestedAt(ctx, labels, q, t) {
+    var p = ctx.people[q], l = labels[q][t];
+    if (!p.present[t] || p.dm || l !== '' || t === p.last) return false;
+    return t === p.first || !isPool(labels[q][t - 1]) || p.startSlots.indexOf(t) >= 0;
+  }
+
+  // One-line summary per tab: DM slots, triples, same-position doubles, longest run, longest idle stretch.
+  function summarise(ctx, labels) {
+    var P = ctx.people, slots = ctx.slots, out = { dmSlots: 0, triples: 0, doubles: 0, longestRun: 0, longestRunBy: '', idle: [] };
+    P.forEach(function (p, i) {
+      var L = labels[i], run = 0, idle = 0, maxIdle = 0;
+      L.forEach(function (l, t) {
+        if (isPool(l)) {
+          if (p.dm) out.dmSlots++;
+          run += slots[t].len;
+          if (run > out.longestRun) { out.longestRun = run; out.longestRunBy = p.id; }
+          if (t > 0 && L[t - 1] === l) out.doubles++;
+          if (t > 1 && isPool(L[t - 1]) && isPool(L[t - 2]) && poolOf(L[t - 2]) === poolOf(l) && poolOf(L[t - 1]) !== poolOf(l)) out.triples++;
+        } else run = 0;
+        if (!p.dm && p.present[t] && l === '' && ctx.req[t].total) { idle += slots[t].len; maxIdle = Math.max(maxIdle, idle); } else idle = 0;
+      });
+      if (!p.dm) out.idle.push({ id: p.id, min: maxIdle });
+    });
+    out.text = 'DM slots ' + out.dmSlots + ' · triples ' + out.triples + ' · same-position doubles ' + out.doubles +
+      ' · longest run ' + out.longestRun + ' min' + (out.longestRunBy ? ' (' + out.longestRunBy + ')' : '') +
+      ' · longest idle: ' + out.idle.map(function (x) { return x.id + ' ' + x.min; }).join(', ');
+    return out;
   }
 
   // Nobody off in slot t: every lifeguard (non-DM) on shift holds a position.
@@ -1230,16 +1375,22 @@ var Engine = (function () {
 
   function run(input) {
     var t0 = Date.now();
+    var style = applyStyle(input.style);
+    input = Object.assign({}, input, { style: STYLES[input.style] ? input.style : 'smooth' });
     var ctx = build(input);
     if (ctx.fatal) return { ctx: ctx, errors: ctx.errors };
     var sol = solve(ctx);
     var labels = label(ctx, sol.roles);
     var flags = analyse(ctx, labels);
-    return { ctx: ctx, labels: labels, flags: flags, errors: ctx.errors, ms: Date.now() - t0, cost: sol.cost };
+    return { ctx: ctx, labels: labels, flags: flags, errors: ctx.errors, ms: Date.now() - t0, cost: sol.cost, style: style.label };
+  }
+  // Both styles, for the two tabs.
+  function runBoth(input) {
+    return { smooth: run(Object.assign({}, input, { style: 'smooth' })), lean: run(Object.assign({}, input, { style: 'lean' })) };
   }
 
   return {
-    run: run, build: build, solve: solve, label: label, analyse: analyse, refresh: refresh, nobodyOffAt: nobodyOffAt,
+    run: run, runBoth: runBoth, STYLES: STYLES, build: build, solve: solve, label: label, analyse: analyse, refresh: refresh, nobodyOffAt: nobodyOffAt,
     setShift: setShift, renamePerson: renamePerson, setFlags: setFlags, addPerson: addPerson, removePerson: removePerson,
     textMatrix: textMatrix, parseTime: parseTime, fmt: fmt, isPool: isPool, W: W
   };
@@ -1304,8 +1455,9 @@ if (typeof module !== 'undefined') module.exports = Engine;
 
   var COLOURS = { m: '#9bc2e6', t: '#a9d08e', brk: '#ffff00', task: '#ff6b6b', eost: '#f8a35a', room: '#b7c9a8', absent: '#d9d9d9', unc: '#e00000', hdr: '#7b0000' };
 
-  // state: { ctx, labels, flags, errors, edited: [per person: {t: true}] }
-  var state = null;
+  // tabs: { smooth: tabState, lean: tabState }; state = the selected tab's
+  // { ctx, labels, flags, errors, edited: [per person: {t: true}] }. Edits, copy and print use `state`.
+  var tabs = null, activeStyle = 'smooth', state = null, buildCounter = 0;
 
   function cls(l) {
     if (l == null) return 'c-absent';
@@ -1416,6 +1568,8 @@ if (typeof module !== 'undefined') module.exports = Engine;
     list('Same position twice in a row', f.samePos, 'None: everyone changes position every slot.');
     list('Handover (pool swap with no free DM)', f.handover, 'None.');
     list('DM covers swap', f.swaps, 'None.', true);
+    list('DM while a lifeguard is idle (exceptions)', f.dmIdle, 'None.');
+    list('Start / end of shift', f.startEnd, 'None.');
     list('Breaks', f.breaks, 'Every shift over 5 h has its 30-min break.');
     list('EOST', f.noEost, 'Every lifeguard has EOST in their last cell.', true);
     list('Extra hours (cells outside listed shifts)', f.extra, 'None.');
@@ -1426,8 +1580,20 @@ if (typeof module !== 'undefined') module.exports = Engine;
 
   function render() {
     $('tableWrap').innerHTML = tableHTML(false);
+    $('summary').textContent = state.flags.summary ? state.flags.summary.text : '';
+    Array.prototype.forEach.call(document.querySelectorAll('#tabs .tab'), function (b) {
+      b.classList.toggle('active', b.dataset.style === activeStyle);
+    });
     renderFlags();
   }
+  $('tabs').addEventListener('click', function (e) {
+    var b = e.target.closest('.tab');
+    if (!b || !tabs || !tabs[b.dataset.style]) return;
+    activeStyle = b.dataset.style;
+    state = tabs[activeStyle];
+    fillEditorOptions();
+    render();
+  });
   // Re-check everything after an edit (labels are never regenerated here).
   function recheck() {
     state.flags = Engine.analyse(state.ctx, state.labels);
@@ -1435,12 +1601,27 @@ if (typeof module !== 'undefined') module.exports = Engine;
   }
 
   function buildMatrix() {
-    var res = Engine.run(readInputs());
+    // Re-reads every top field, then runs the scheduler once per style (two tabs). The selected tab
+    // is computed and shown first; the other follows straight after, so the page stays quick.
+    var inputs = readInputs(), first = activeStyle, second = first === 'smooth' ? 'lean' : 'smooth';
+    var res = Engine.run(Object.assign({}, inputs, { style: first }));
     $('inputErrors').innerHTML = (res.errors || []).map(esc).join('<br>');
     $('woHint').textContent = res.ctx && res.ctx.woError ? 'use 19:30-20:30 format' : '';
-    if (!res.labels) { $('tableWrap').innerHTML = ''; $('flags').innerHTML = ''; state = null; $('status').textContent = 'Fix the inputs above.'; return; }
-    state = { ctx: res.ctx, labels: res.labels, flags: res.flags, errors: res.errors, edited: res.labels.map(function () { return {}; }) };
+    if (!res.labels) { $('tableWrap').innerHTML = ''; $('flags').innerHTML = ''; $('summary').textContent = ''; tabs = state = null; $('status').textContent = 'Fix the inputs above.'; return; }
+    var mk = function (r) { return { ctx: r.ctx, labels: r.labels, flags: r.flags, errors: r.errors, edited: r.labels.map(function () { return {}; }) }; };
+    tabs = {};
+    tabs[first] = mk(res);
+    tabs[second] = null;
+    state = tabs[first];
+    var buildId = ++buildCounter;
+    setTimeout(function () {
+      if (buildId !== buildCounter) return;            // a newer build started
+      tabs[second] = mk(Engine.run(Object.assign({}, inputs, { style: second })));
+      if (activeStyle === second) { state = tabs[second]; fillEditorOptions(); render(); }
+      document.querySelector('#tabs .tab[data-style="' + second + '"]').disabled = false;
+    }, 30);
     fillEditorOptions();
+    document.querySelector('#tabs .tab[data-style="' + second + '"]').disabled = true;   // until computed
     $('printTitle').textContent = $('dayType').options[$('dayType').selectedIndex].text;
     render();
     $('status').textContent = 'Built in ' + res.ms + ' ms. Click any cell to change it; edit initials and shift times in place. Flags update after each edit.';
