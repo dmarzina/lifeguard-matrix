@@ -242,6 +242,7 @@ var Engine = (function () {
     BREACH: 1e6,           // Rule 2: a slot that takes someone past 90 continuous minutes
     HANDOVER: 1e6,         // Rule 3: only used if every option breaks the handover rule
     SWAP: 5e5,             // Pool swap covered by an idle DM: last resort, but before anyone passes 90
+    NO_ROTATE: 2e4,        // Nobody off: an M holder who stays put instead of rotating M1 -> M2 -> M3 -> M1
     DM_IDLE: 4e5,          // Near-hard: DM on a position while a lifeguard is idle and rested (flagged)
     START_IDLE: 3e5,       // Near-hard: lifeguard off for both of their first two counting slots (flagged)
     END_IDLE: 3e5,         // Near-hard: lifeguard off for more than one slot before their last cell (flagged)
@@ -636,6 +637,21 @@ var Engine = (function () {
     return 0;
   }
 
+  // Relief-chain check on the moves of one slot change. nextOf[q] = position now held by whoever held q
+  // before (0 if they kept q, went off, or q was empty). Each position has at most one mover in and
+  // out, so moves form paths (valid chains) or closed loops. Returns the kinds of loop found (bits).
+  var LOOP_M = 1, LOOP_SWAP2 = 2, LOOP_OTHER = 4;
+  function chainLoop(nextOf) {
+    var kinds = 0;
+    for (var q = 1; q <= 7; q++) {
+      if (!nextOf[q]) continue;
+      var x = q, n = 0, hasT = false, closed = false;
+      while (nextOf[x] && n < 8) { if (x === T1) hasT = true; x = nextOf[x]; n++; if (x === q) { closed = true; break; } }
+      if (closed) kinds |= !hasT ? LOOP_M : (n === 2 ? LOOP_SWAP2 : LOOP_OTHER);
+    }
+    return kinds;
+  }
+
   // Everything in the cost that depends on WHICH position a person takes (not just being on).
   function posCost(ctx, st, p, pos, r, noOff) {
     var per = ctx.people[p], pr = st.role[p], p2 = st.p2[p];
@@ -645,6 +661,8 @@ var Engine = (function () {
     // (a) Same pool for more than 60 minutes in a row (M1/M2/M3 = one pool). Exception: a (WO)
     // lifeguard on T1 for a W/O session. A forced case (no DM, nobody can come off) is flagged.
     if (isOn(pr) && poolOfRole(pr) === poolOfRole(pos) && st.spr[p] >= POOL_RUN && !exempt) c += W.SAME_POOL;
+    // Nobody off: the M holders rotate M1 -> M2 -> M3 -> M1 each slot so the matrix shows them moving.
+    if (noOff && r.mReq > 1 && isM(pr) && pr === pos) c += W.NO_ROTATE;
     // Nobody off: the T1 holder will have to stay, so prefer the person with the most recent time off.
     if (pos === T1 && noOff && isOn(pr)) c += W.T1_TIRED * st.consec[p] / 30;
     if (isOn(pr) && p2 && poolOfRole(p2) === poolOfRole(pos) && poolOfRole(pr) !== poolOfRole(pos)) {
@@ -975,7 +993,7 @@ var Engine = (function () {
     }
 
     var ctgNow = ctx.costToGo[t], ccScratch = new Int16Array(N), bestSeen = Infinity;
-    var a = new Int8Array(N), inSet = new Int8Array(N), keptC = [], keptP = [], keptH = [];
+    var a = new Int8Array(N), inSet = new Int8Array(N), keptC = [], keptP = [], keptH = [], nextOf = new Int8Array(8);
     // position cost per (person, fill position) for the current state; second table for "nobody off"
     var pcSome = new Float64Array(N * 8), pcNone = new Float64Array(N * 8), pc;
     var prevNoOff = false;
@@ -1028,23 +1046,21 @@ var Engine = (function () {
         // Which person takes which position: rank every layout on its position costs, keep the best few.
         keptC.length = 0; keptP.length = 0; keptH.length = 0;
         for (var pi = 0; pi < perms.length; pi++) {
-          var perm = perms[pi], mt = false, tm = false, c = 0;
+          var perm = perms[pi], c = 0;
+          nextOf.fill(0);
           for (var j = 0; j < k; j++) {
             var p = set[perm[j]], pos = fill[j], pr = st.role[p];
-            // Rule 3 (pool handover): never leave a pool unwatched, so two people may not exchange
-            // pools at the same boundary (one M -> T1 while another T1 -> M) ...
-            if (isM(pr) && pos === T1) mt = true;
-            if (pr === T1 && isM(pos)) tm = true;
+            if (isOn(pr) && pr !== pos) nextOf[pr] = pos;     // the holder of pr moves to pos
             c += pc[p * 8 + j];
           }
-          var hbad = 0;
-          if (mt && tm) {
-            // ... unless a DM is in, holds no position and is not on break: the DM covers the gap.
-            // That swap is a last resort (cost SWAP), but cheaper than anyone passing 90.
-            if (dmIdle) { hbad = 1; c += W.SWAP; }
-            else if (relax) { hbad = 2; c += W.HANDOVER; }
-            else continue;
-          }
+          // CLEAN RELIEF CHAIN: moves must form chains (someone comes on, the displaced holder takes
+          // the next position, ..., the last one goes off). A closed loop means positions were
+          // exchanged with nobody coming off. Allowed loops: the M1 -> M2 -> M3 -> M1 rotation when
+          // nobody is off, and a two-person M <-> T1 swap covered by an idle DM (last resort).
+          var loop = chainLoop(nextOf), hbad = 0;
+          var bad = (loop & LOOP_OTHER) || ((loop & LOOP_SWAP2) && !dmIdle) || ((loop & LOOP_M) && !noOffSet);
+          if (bad) { if (!relax) continue; hbad = 2; c += W.HANDOVER; }
+          else if (loop & LOOP_SWAP2) { hbad = 1; c += W.SWAP; }       // DM covers the swap (last resort)
           var ins = keptC.length;
           while (ins > 0 && c < keptC[ins - 1]) ins--;           // ties keep the earlier layout
           if (ins < PERMS_KEPT) {
@@ -1146,7 +1162,7 @@ var Engine = (function () {
   function analyse(ctx, labels) {
     var P = ctx.people, slots = ctx.slots, req = ctx.req, S = slots.length;
     var f = { uncovered: [], uncoveredBySlot: [], breaches: [], wo: [], dm: [], handover: [], breaks: [],
-              noEost: [], samePos: [], samePool: [], extra: [], swaps: [], dmIdle: [], startEnd: [], perPerson: [] };
+              noEost: [], samePos: [], samePool: [], extra: [], swaps: [], dmIdle: [], startEnd: [], chain: [], noRelief: [], perPerson: [] };
     var noOffAt = slots.map(function (sl, t) { return nobodyOffAt(ctx, labels, t); });
 
     // Rule 1: coverage. Every open position (M1..Mk, T1) must be held.
@@ -1233,24 +1249,33 @@ var Engine = (function () {
       f.perPerson.push({ id: p.id, dm: p.dm, poolside: poolMin, triples: triples });
     });
 
-    // Rule 3 (pool handover): two people exchanging pools at the same boundary. Allowed only when
-    // a DM is in that slot with no position and not on break ("DM covers swap"); otherwise flagged.
+    // CLEAN RELIEF CHAIN validation: every slot change must be chains of moves. Closed loops are only
+    // allowed as the nobody-off M rotation or a two-person M <-> T1 swap covered by an idle DM.
     for (var t3 = 1; t3 < S; t3++) {
-      var mt = [], tm = [];
+      var nextL = {}, who = {};
       P.forEach(function (p, i) {
         var a = labels[i][t3 - 1], b = labels[i][t3];
-        if (poolOf(a) === 'M' && b === 'T1') mt.push(p.id + ' ' + a + '->T1');
-        if (a === 'T1' && poolOf(b) === 'M') tm.push(p.id + ' T1->' + b);
+        if (isPool(a) && isPool(b) && a !== b) { nextL[a] = b; who[a] = p.id + ' ' + a + '->' + b; }
       });
-      if (!mt.length || !tm.length) continue;
-      var idleDM = P.some(function (p, i) {
-        var l = labels[i][t3];
-        return p.dm && (p.present[t3] || l) && !isPool(l) && l !== 'break';
+      var done = {};
+      Object.keys(nextL).forEach(function (q) {
+        if (done[q]) return;
+        var x = q, cyc = [q], closed = false;
+        while (nextL[x] && cyc.length <= 8) { x = nextL[x]; if (x === q) { closed = true; break; } cyc.push(x); }
+        if (!closed) return;
+        cyc.forEach(function (y) { done[y] = true; });
+        var hasT = cyc.indexOf('T1') >= 0, moves = cyc.map(function (y) { return who[y]; }).join(', ');
+        var idleDM = P.some(function (p, i) { var l = labels[i][t3]; return p.dm && (p.present[t3] || l) && !isPool(l) && l !== 'break'; });
+        if (!hasT && noOffAt[t3]) return;                                           // nobody-off M rotation
+        if (hasT && cyc.length === 2 && idleDM) { f.swaps.push('DM covers swap at ' + fmt(slots[t3].start) + ' (' + moves + ')'); return; }
+        f.chain.push(fmt(slots[t3].start) + ': ' + moves + ' (positions exchanged without anyone coming off)');
       });
-      var what = mt.concat(tm).join(', ');
-      if (idleDM) f.swaps.push('DM covers swap at ' + fmt(slots[t3].start) + ' (' + what + ')');
-      else f.handover.push(fmt(slots[t3].start) + ': ' + what + ' with no free DM to cover');
     }
+    f.handover = f.chain;
+    // NOBODY-OFF stretches, listed once each
+    groupRanges(noOffAt.map(function (v, t) { return v ? t : -1; }).filter(function (t) { return t >= 0; })).forEach(function (g) {
+      f.noRelief.push('No relief available ' + range(slots, g[0], g[1]));
+    });
 
     // Rule 5: Women's Only
     var woSlots = [];
@@ -1718,7 +1743,8 @@ if (typeof module !== 'undefined') module.exports = Engine;
     list("Women's Only cover", f.wo, state.ctx.req.some(function (r) { return r.wo; }) ? 'T1 is a (WO) lifeguard for every W/O slot.' : 'No W/O session.');
     list('DM on rotation', f.dm, 'DMs are off the grid.', true);
     list('Same position twice in a row', f.samePos, 'None: everyone changes position every slot.');
-    list('Handover (pool swap with no free DM)', f.handover, 'None.');
+    list('Relief chain check', f.chain, 'Every slot change is a clean relief chain.');
+    list('No relief available', f.noRelief, 'None.', true);
     list('DM covers swap', f.swaps, 'None.', true);
     list('DM while a lifeguard is idle (exceptions)', f.dmIdle, 'None.');
     list('Start / end of shift', f.startEnd, 'None.');

@@ -20,7 +20,7 @@ const { ctx, labels, flags } = res;
 const T = Engine.parseTime, isPool = Engine.isPool;
 // Matrices printed: the batch-4 weekday test; set ALL=1 to also print the TEST DAY and test 2.
 const SHOW_ALL = !!process.env.ALL;
-if (SHOW_ALL) { console.log('TEST 1: TEST DAY'); console.log(Engine.textMatrix(ctx, labels, flags)); }
+console.log('TEST DAY'); console.log(Engine.textMatrix(ctx, labels, flags));
 
 // TEST 2: the TEST DAY with L2 08:15-17:00 and L3 09:30-16:30 (parties 14:00, 15:00, 16:00)
 const input2 = Object.assign({}, input, {
@@ -52,12 +52,11 @@ const input5 = { dayType: 'wednesday', centreOpen: '05:00', centreClose: '22:30'
   woSessions: '', staffText: 'DM, 06:00, 20:30\nL1, 05:00, 14:00\nL2, 14:00, 22:30' };
 const cov = Engine.coverOptions(input5, { minLen: 120, maxCovers: 3, timeLimit: 2000 });
 const shiftsOf = x => x.covers.map((c, i) => 'COVER ' + (i + 1) + ' ' + Engine.fmt(c.start) + '-' + Engine.fmt(c.end)).join(', ');
-console.log((SHOW_ALL ? '\n' : '') + 'TEST 5 (understaffed weekday)\nShortage:');
-cov.shortage.items.forEach(x => console.log('  ' + x));
+if (SHOW_ALL) { console.log('\nTEST 5 (understaffed weekday)\nShortage:'); cov.shortage.items.forEach(x => console.log('  ' + x)); }
 const applied = {};
 [['A', false], ['B', true]].forEach(([k, em]) => {
   const x = cov[k];
-  console.log(`\nOption ${k} (${em ? 'emergency' : 'normal'} DM rules): ${shiftsOf(x)}; extra hours ${x.hours}; DM slots ${x.dmSlots}; clears all: ${x.clears}`);
+  console.log(`\nUnderstaffed weekday + Option ${k} (${em ? 'emergency' : 'normal'} DM rules): ${shiftsOf(x)}`);
   applied[k] = Engine.run(Engine.withCovers(Object.assign({}, input5, { emergencyDM: em }), x.covers.map(c => [c.start, c.end])));
   console.log(Engine.textMatrix(applied[k].ctx, applied[k].labels, applied[k].flags));
 });
@@ -409,6 +408,38 @@ const xEngine = wkCloser.length === 2 && wkCloser.every(p => wk.labels[wk.ctx.pe
   global.kkTime = cov.ms;
 }
 
+// ll-nn: clean relief chains
+{
+  const runs = [['TEST DAY', res], ['Option A', applied.A], ['Option B', applied.B]];
+  const loops = r => {   // closed loops of moves (positions exchanged), per slot change
+    const out = [];
+    for (let t = 1; t < r.ctx.slots.length; t++) {
+      const next = {}, who = {};
+      r.ctx.people.forEach((p, i) => { const a = r.labels[i][t - 1], b = r.labels[i][t];
+        if (isPool(a) && isPool(b) && a !== b) { next[a] = b; who[a] = p.id; } });
+      Object.keys(next).forEach(q => { let x = q, n = 0; while (next[x] && n < 9) { x = next[x]; n++; if (x === q) { out.push({ t, n, hasT: q === 'T1' || JSON.stringify(next).includes('"T1"') }); break; } } });
+    }
+    return out;
+  };
+  const llBad = [];
+  runs.forEach(([name, r]) => {
+    loops(r).forEach(L => { if (!Engine.nobodyOffAt(r.ctx, r.labels, L.t)) llBad.push(name + ' ' + Engine.fmt(r.ctx.slots[L.t].start)); });
+    if (r.flags.uncovered.length) llBad.push(name + ' empty position');
+  });
+  check('ll. every slot change with someone off is a valid chain, no empty position', !llBad.length, `problems: ${llBad.join(', ') || 'none'}`);
+
+  const win = range('16:00', '17:00'), t1 = win.map(t => holder(t, 'T1')[0]);
+  const mHolders = ids.filter(id => /^M/.test(L(id, win[0]) || ''));
+  const rot = mHolders.every(id => win.every((t, k) => !k || (/^M/.test(L(id, t) || '') && L(id, t) !== L(id, win[k - 1]))));
+  const nr = flags.noRelief.filter(x => /16:00-17:00/.test(x));
+  check('mm. 16:00-17:00: T1 holder unchanged, M positions rotate, one "No relief available" line', new Set(t1).size === 1 && rot && nr.length === 1 &&
+    flags.noRelief.filter(x => /1[67]:\d\d/.test(x)).length === 1,
+    `T1 ${t1.join(',')}; M: ${mHolders.map(id => id + ' ' + win.map(t => L(id, t)).join('>')).join('; ')}; flags: ${flags.noRelief.join(' | ')}`);
+
+  check('nn. validation list empty on both tests', runs.every(([n, r]) => !r.flags.chain.length),
+    runs.map(([n, r]) => n + ': ' + (r.flags.chain.length ? r.flags.chain.join('; ') : 'empty')).join(' | '));
+}
+
 (async () => {
   // s, t: browser checks (headless Chromium via Playwright, if available)
   let pw = null;
@@ -475,9 +506,9 @@ const xEngine = wkCloser.length === 2 && wkCloser.every(p => wk.labels[wk.ctx.pe
     check('kk. no shortage (Tuesday): Cover needed says nothing needed, matrix unchanged', global.kkEngine && /Nothing needed/.test(panel) && cellsShown === cellsExpected,
       `panel: "${panel.replace(/\s+/g, ' ').trim()}"; cover search on test 5 took ${global.kkTime} ms`);
 
-    // s: load the example day, then print
+    // s: load the example day (wait for its rebuild), then print
     await page.click('#loadExample');
-    await page.waitForSelector('table.matrix');
+    await page.waitForFunction(() => document.getElementById('printTitle').textContent === 'Saturday' && document.querySelector('table.matrix'));
     await page.emulateMedia({ media: 'print' });
     await page.evaluate(() => window.dispatchEvent(new Event('beforeprint')));
     const shown = await page.evaluate(() => {
