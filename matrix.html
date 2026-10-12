@@ -210,8 +210,8 @@ var Engine = (function () {
 
   /* ---------------- Rule constants (adjust here) ---------------- */
   var MAX_POOLSIDE = 90;   // Hard rule 2: max continuous poolside minutes. Exactly 90 is allowed.
-  var DM_EMERGENCY_MAX = 120;   // Emergency mode: a DM may be poolside up to 120 min continuously ...
-  var DM_EMERGENCY_REST = 30;   // ... then needs at least 30 min off before holding a position again.
+  var DM_EMERGENCY_MAX = 120;   // Emergency mode: a DM may be poolside up to 120 min continuously (either pool),
+                                // then needs one slot off (30 min, or 20 in the party window) like anyone else.
   var PREF_RUN = 60;       // Preferred max continuous poolside minutes (outside the party window).
   var POOL_RUN = 60;       // Preferred max continuous minutes on the SAME pool (M1/M2/M3 count as one pool).
   var TASK_LEN = 60;       // ISU / ISD last 60 minutes from the start of the setup / setdown gap.
@@ -845,8 +845,7 @@ var Engine = (function () {
       brk: new Int8Array(N),       // 0 no break yet, 1 first half of a party break taken, 2 done
       tri: new Int8Array(N),       // triples so far
       cum: new Int16Array(N),      // total poolside minutes so far
-      spr: new Int16Array(N),      // continuous minutes on the current pool (M1/M2/M3 = one pool)
-      offMin: new Int16Array(N).fill(60)   // minutes off since the last run (capped; 60 = fully rested)
+      spr: new Int16Array(N)       // continuous minutes on the current pool (M1/M2/M3 = one pool)
     };
   }
 
@@ -859,7 +858,7 @@ var Engine = (function () {
     // Scratch arrays: evaluate() writes the new values for people on shift in this slot only.
     var nr = new Int8Array(N), nc = new Int16Array(N), no = new Int8Array(N),
         np2 = new Int8Array(N), nb = new Int8Array(N), ntri = new Int8Array(N), ncum = new Int16Array(N),
-        nspr = new Int16Array(N), noffm = new Int16Array(N);
+        nspr = new Int16Array(N);
     var leaverMask = pres.map(function (p) { return !P[p].dm && P[p].end - sl.start <= LEAVER_WINDOW; });
 
     // Score assignment `a` from state `st`. Returns the new total cost; scratch holds the new values.
@@ -874,13 +873,10 @@ var Engine = (function () {
         var p = pres[i], per = P[p], pr = st.role[p], rr = a[p];
         var wasOn = isOn(pr), on = isOn(rr);
         nr[p] = rr; nb[p] = st.brk[p]; ntri[p] = st.tri[p]; ncum[p] = st.cum[p]; nspr[p] = 0;
-        noffm[p] = on ? 0 : (pr === X ? 60 : Math.min(60, (wasOn ? 0 : st.offMin[p]) + len));
         if (on) {
           var c0 = wasOn ? st.consec[p] : 0, c1 = c0 + len;
           nc[p] = c1;
           if (c1 > per.maxRun) cost += W.BREACH;                           // Rule 2 (DM 120 in emergency mode)
-          // Emergency mode: after a run the DM needs at least 30 minutes off before a position again.
-          if (per.dm && ctx.emergencyDM && !wasOn && pr !== X && st.offMin[p] < DM_EMERGENCY_REST) cost += W.BREACH;
           // 60-min run (a T1 holder who must stay on in a nobody-off slot may go to 90)
           if (!per.dm && !sl.party && c0 >= PREF_RUN && !over60Exempt(ctx, p, r) && !(noOff && pr === T1 && rr === T1)) cost += W.OVER60;
           cost += posCost(ctx, st, p, rr, r, noOff);                       // rotation, same pool, W/O, triples
@@ -953,7 +949,7 @@ var Engine = (function () {
       for (var q = 0; q < pres.length; q++) {
         var z = pres[q];
         var code = nr[z] | (Math.min(31, Math.ceil(nc[z] / 5)) << 4) | (Math.min(no[z], 2) << 9) |
-                   (np2[z] << 11) | (nb[z] << 15) | (Math.min(ntri[z], 2) << 17) | (Math.min(31, Math.ceil(nspr[z] / 5)) << 19) | ((noffm[z] >= DM_EMERGENCY_REST ? 1 : 0) << 24);
+                   (np2[z] << 11) | (nb[z] << 15) | (Math.min(ntri[z], 2) << 17) | (Math.min(31, Math.ceil(nspr[z] / 5)) << 19);
         key += String.fromCharCode(code & 0xffff, code >>> 16);
       }
       return key;
@@ -967,13 +963,13 @@ var Engine = (function () {
         cost: e.cost, h: e.h, parent: st, assign: e.a,
         role: Int8Array.from(st.role), consec: Int16Array.from(st.consec), offRun: Int8Array.from(st.offRun),
         p2: Int8Array.from(st.p2), brk: Int8Array.from(st.brk), tri: Int8Array.from(st.tri), cum: Int16Array.from(st.cum),
-        spr: Int16Array.from(st.spr), offMin: Int16Array.from(st.offMin)
+        spr: Int16Array.from(st.spr)
       };
       for (var q = 0; q < N; q++) if (!P[q].present[t]) ns.role[q] = X;
       for (var i = 0; i < pres.length; i++) {
         var p = pres[i];
         ns.role[p] = nr[p]; ns.consec[p] = nc[p]; ns.offRun[p] = no[p];
-        ns.p2[p] = np2[p]; ns.brk[p] = nb[p]; ns.tri[p] = ntri[p]; ns.cum[p] = ncum[p]; ns.spr[p] = nspr[p]; ns.offMin[p] = noffm[p];
+        ns.p2[p] = np2[p]; ns.brk[p] = nb[p]; ns.tri[p] = ntri[p]; ns.cum[p] = ncum[p]; ns.spr[p] = nspr[p];
       }
       return ns;
     }
@@ -1190,16 +1186,6 @@ var Engine = (function () {
         if (l === 'EOST' && !(p.closer && t === p.last)) eostMid.push(t);
       }
       if (p.needsBreak && brkMin < 30) f.breaks.push(p.id + ': no 30-min break (shift over 5 h)');
-      // Emergency mode: a DM needs at least 30 minutes off between runs.
-      if (p.dm && ctx.emergencyDM) {
-        var offM = -1;
-        for (var t6 = 0; t6 < S; t6++) {
-          if (isPool(L[t6])) {
-            if (offM >= 0 && offM < DM_EMERGENCY_REST) f.breaches.push(p.id + ' only ' + offM + ' min off before ' + fmt(slots[t6].start) + ' (emergency mode needs 30)');
-            offM = -1;
-          } else if (t6 > 0 && (isPool(L[t6 - 1]) || offM >= 0)) offM = (offM < 0 ? 0 : offM) + slots[t6].len;
-        }
-      }
       if (brkParty) f.breaks.push(p.id + ': break falls in the party window (2 x 20 min)');
       // EOST: only in the last cell of a closer (shift ends at or after the last pool close).
       if (p.closer && p.last >= 0 && L[p.last] !== 'EOST') {
@@ -1437,7 +1423,6 @@ var Engine = (function () {
         if (isPool(l)) { run += ctx.slots[t].len; if (run > p.maxRun) n++; } else run = 0;
       });
     });
-    r.flags.breaches.forEach(function (b) { if (/only \d+ min off/.test(b)) n++; });
     return n;
   }
   // Problem windows (time ranges) of a result: uncovered slots and slots of runs over the limit.

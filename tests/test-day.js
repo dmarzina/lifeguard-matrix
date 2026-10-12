@@ -398,7 +398,7 @@ const xEngine = wkCloser.length === 2 && wkCloser.every(p => wk.labels[wk.ctx.pe
   check('gg. extra hours shown = sum of cover shift lengths', cov.A.hours === sumH(cov.A) && cov.B.hours === sumH(cov.B), `A ${cov.A.hours} h, B ${cov.B.hours} h`);
   check('hh. Option B uses no more extra hours than Option A', cov.B.hours <= cov.A.hours, `A ${cov.A.hours} h, B ${cov.B.hours} h`);
   const runsB = dmRuns(applied.B);
-  check('ii. Option B: DM runs <= 120 min, >= 30 min off before each next run', runsB.every(x => x.len <= 120 && (x.offBefore < 0 || x.offBefore >= 30)),
+  check('ii. Option B: DM runs <= 120 min, at least one slot off before each next run', runsB.every(x => x.len <= 120 && (x.offBefore < 0 || x.offBefore >= 20)),
     `DM runs: ${runsB.map(x => x.len).join(', ') || 'none'}`);
   // jj: emergency mode off: no DM run longer than 90 (base day, Option A, and every earlier test day)
   const runsOff = [cov.A.result, applied.A, res, res2, res3, both4.smooth, both4.lean].map(dmRuns).flat();
