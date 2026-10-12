@@ -74,7 +74,8 @@
   #coverPanel { background: #fff; border: 1px solid #ccc; padding: 8px 12px; margin-top: 12px; }
   #coverPanel:empty { display: none; }
   #coverPanel h2 { margin-top: 0; }
-  #coverPanel .opt { border-top: 1px solid #ddd; padding: 6px 0; }
+  #coverPanel table.opts { border-collapse: collapse; font-size: 12px; margin: 6px 0; }
+  #coverPanel table.opts th, #coverPanel table.opts td { border: 1px solid #ccc; padding: 3px 6px; text-align: left; vertical-align: top; }
   #coverPanel .bad { color: var(--unc); font-weight: bold; }
   #coverPanel .ok { color: #2a7a2a; }
   #printTitle { display: none; font-size: 16px; font-weight: bold; margin: 0 0 6px; }
@@ -1414,6 +1415,7 @@ var Engine = (function () {
   function run(input) {
     var t0 = Date.now();
     var style = applyStyle(input.style);
+    if (input.dmHeavy) { W.DM_PER_30 = 100; W.DM_REPEAT = 0; W.DM_RUN4 = 0; }   // DM-heavy cover option: DM on as much as the rules allow
     input = Object.assign({}, input, { style: STYLES[input.style] ? input.style : 'smooth' });
     var ctx = build(input);
     if (ctx.fatal) return { ctx: ctx, errors: ctx.errors };
@@ -1490,40 +1492,41 @@ var Engine = (function () {
    *  Candidates are scored with a narrow search; the answer is re-checked with the normal one.
    *  Stops at the time limit and keeps the best found.
    */
-  function searchCover(input, opts, deadline) {
+  // Scores every candidate (single shifts, then combinations up to the cap) and returns all of them.
+  // pointMode 'easy' uses only pool open/close times and staff shift edges as start/end times.
+  function searchCover(input, opts, deadline, pointMode) {
     var base = run(Object.assign({}, input, { beamWidth: opts.beam }));
     var ctx0 = base.ctx, slots0 = ctx0.slots;
     var cOpen = parseTime(input.centreOpen), cClose = parseTime(input.centreClose);
     var bounds = slots0.map(function (s) { return s.start; }).concat([slots0[slots0.length - 1].end])
       .filter(function (x) { return x >= cOpen && x <= cClose; });
     var windows = problemWindows(base);
-    // candidate time points, snapped to the slot boundaries on either side
     var raw = [];
-    windows.forEach(function (w) { raw.push(w[0], w[1]); });
+    if (pointMode !== 'easy') windows.forEach(function (w) { raw.push(w[0], w[1]); });
     ctx0.mpSegs.concat(ctx0.tpWins).forEach(function (w) { raw.push(w[0], w[1]); });
     ctx0.people.forEach(function (p) { raw.push(p.start, p.end); });
     var pts = {};
     raw.forEach(function (x) {
       var lo = null, hi = null;
       bounds.forEach(function (y) { if (y <= x) lo = y; if (hi === null && y >= x) hi = y; });
+      if (pointMode === 'easy') { if (hi !== null) pts[hi] = 1; return; }   // a real start/end time, rounded to a slot
       if (lo !== null) pts[lo] = 1;
       if (hi !== null) pts[hi] = 1;
     });
     pts = Object.keys(pts).map(Number).sort(function (x, y) { return x - y; });
 
-    var timedOut = false, evals = 0;
+    var timedOut = false, evals = 0, all = [];
+    var hoursOf = function (cv) { return cv.reduce(function (h, c) { return h + (c[1] - c[0]); }, 0) / 60; };
     function score(covers) {
       if (Date.now() > deadline) { timedOut = true; return null; }
       evals++;
       var r = run(Object.assign({}, withCovers(input, covers), { beamWidth: opts.beam }));
-      var hours = covers.reduce(function (h, c) { return h + (c[1] - c[0]); }, 0) / 60;
-      return { covers: covers, r: r, prob: problemScore(r), hours: hours, dm: r.flags.summary.dmSlots };
+      var sc = { covers: covers, prob: problemScore(r), hours: hoursOf(covers), dm: r.flags.summary.dmSlots };
+      all.push(sc);
+      return sc;
     }
-    function better(x, y) { return !y || x.prob < y.prob || (x.prob === y.prob && (x.hours < y.hours || (x.hours === y.hours && x.dm < y.dm))); }
-    var best = { covers: [], r: base, prob: problemScore(base), hours: 0, dm: base.flags.summary.dmSlots };
+    var bestClearHours = Infinity;
     var overlapsWin = function (c) { return windows.some(function (w) { return c[0] < w[1] && w[0] < c[1]; }); };
-
-    // singles
     var singles = [];
     for (var i = 0; i < pts.length; i++) for (var j = i + 1; j < pts.length; j++) {
       var c = [pts[i], pts[j]];
@@ -1534,40 +1537,56 @@ var Engine = (function () {
       var sc = score([singles[k]]);
       if (!sc) break;
       scored.push(sc);
-      if (better(sc, best)) best = sc;
+      if (!sc.prob) bestClearHours = Math.min(bestClearHours, sc.hours);
     }
-    // combinations of 2..maxCovers shifts from the most useful singles
     scored.sort(function (x, y) { return (x.prob - y.prob) || (x.hours - y.hours); });
     var top = scored.slice(0, 10).map(function (x) { return x.covers[0]; });
     var level = top.map(function (c) { return [c]; });
     for (var n = 2; n <= opts.maxCovers && !timedOut && top.length > 1; n++) {
       var nextLevel = [];
-      for (var a = 0; a < level.length && !timedOut; a++) {
+      for (var a2 = 0; a2 < level.length && !timedOut; a2++) {
         for (var b2 = 0; b2 < top.length && !timedOut; b2++) {
-          var last = level[a][level[a].length - 1];
-          if (top.indexOf(top[b2]) <= top.indexOf(last)) continue;          // each combination once
-          var combo = level[a].concat([top[b2]]);
-          var hrs = combo.reduce(function (h, c) { return h + (c[1] - c[0]); }, 0) / 60;
-          if (best.prob === 0 && hrs >= best.hours) continue;               // already dearer than best answer
+          if (top.indexOf(top[b2]) <= top.indexOf(level[a2][level[a2].length - 1])) continue;   // each combination once
+          var combo = level[a2].concat([top[b2]]);
+          if (hoursOf(combo) >= bestClearHours) continue;                 // already dearer than a clearing answer
           var sc2 = score(combo);
           if (!sc2) break;
-          if (better(sc2, best)) best = sc2;
+          if (!sc2.prob) bestClearHours = Math.min(bestClearHours, sc2.hours);
           nextLevel.push(sc2);
         }
       }
       nextLevel.sort(function (x, y) { return (x.prob - y.prob) || (x.hours - y.hours); });
       level = nextLevel.slice(0, 6).map(function (x) { return x.covers; });
     }
-    return finishCover(input, best, timedOut, evals, opts);
+    return { all: all, base: base, timedOut: timedOut, evals: evals };
   }
-  function finishCover(input, best, timedOut, evals, opts) {
+  // Best candidate by a key (clearing ones first); null if nothing was scored.
+  function pick(all, key) {
+    var best = null;
+    all.forEach(function (x) {
+      if (!best) { best = x; return; }
+      var kx = [x.prob].concat(key(x)), kb = [best.prob].concat(key(best));
+      for (var i = 0; i < kx.length; i++) { if (kx[i] < kb[i]) { best = x; return; } if (kx[i] > kb[i]) return; }
+    });
+    return best;
+  }
+  function finishCover(input, best, opts) {
     var final = run(withCovers(input, best.covers));     // re-check with the normal search
+    var runs = dmRuns(final), lgLongest = 0;
+    final.ctx.people.forEach(function (p, i) {
+      if (p.dm) return;
+      var run0 = 0;
+      final.labels[i].forEach(function (l, t) { run0 = isPool(l) ? run0 + final.ctx.slots[t].len : 0; lgLongest = Math.max(lgLongest, run0); });
+    });
     return {
       covers: best.covers.map(function (c) { return { start: c[0], end: c[1] }; }),
-      hours: best.hours, dmSlots: final.flags.summary.dmSlots,
+      hours: best.covers.reduce(function (h, c) { return h + (c[1] - c[0]); }, 0) / 60,
+      people: best.covers.length, dmSlots: final.flags.summary.dmSlots,
+      dmTotal: runs.reduce(function (m, r) { return m + r.min; }, 0), dmLongest: runs.reduce(function (m, r) { return Math.max(m, r.min); }, 0),
+      lgLongest: lgLongest, dmRuns: runs,
       clears: problemScore(final) === 0, uncovered: final.flags.uncovered.length, breaches: final.flags.breaches.length,
-      capReached: best.covers.length >= opts.maxCovers, dmRuns: dmRuns(final),
-      result: final, timedOut: timedOut, evals: evals
+      capReached: best.covers.length >= opts.maxCovers, emergencyDM: !!input.emergencyDM, dmHeavy: !!input.dmHeavy,
+      result: final
     };
   }
   // The DM's actual runs (start, end, minutes) in a result.
@@ -1583,26 +1602,92 @@ var Engine = (function () {
     });
     return out;
   }
+  // Uncovered position-hours in a result (before any cover).
+  function uncoveredHours(r) {
+    var m = 0;
+    r.flags.uncoveredBySlot.forEach(function (x, t) { m += x.length * r.ctx.slots[t].len; });
+    return m / 60;
+  }
 
-  // Cover options for a shortage: A with normal DM rules, B with emergency DM rules.
-  // B is never worse than A: A's shifts and "no cover at all" are also tried under emergency rules,
-  // and B keeps whichever clears the shortage with the fewest extra hours.
+  /*
+   * COVER OPTION MENU (shown when there is a shortage). Every option listed clears every uncovered
+   * slot and 90-minute breach (if nothing clears, the best partial answer is shown and flagged):
+   *   none      No cover (DM only): what stays uncovered with no extra staff (emergency DM rules).
+   *   normal    Fewest cover hours, normal DM rules.
+   *   emergency Fewest cover hours, emergency DM rules (never more hours than 'normal').
+   *   people    Fewest people called in (fewest cover shifts, then fewest hours), normal DM rules.
+   *   easy      Easiest to staff: fewest shifts, each starting and ending at a pool open/close time or
+   *             a staff shift edge (one phone call each), normal DM rules.
+   *   dmHeavy   DM-heavy: emergency rules, the DM poolside as long as the rules allow, lowest cover hours.
+   * Options identical to an earlier one (same cover shifts and DM runs) are merged.
+   */
   function coverOptions(input, opts) {
     opts = Object.assign({ minLen: 120, maxCovers: 3, timeLimit: 2000, beam: 30 }, opts || {});
     opts.maxCovers = Math.max(1, Math.min(5, opts.maxCovers | 0 || 3));
     var t0 = Date.now(), base = run(input), sh = shortage(base.ctx, base.flags);
     if (!sh.any) return { needed: false, shortage: sh, ms: Date.now() - t0 };
-    var deadline = t0 + opts.timeLimit;
-    var inA = Object.assign({}, input, { emergencyDM: false }), inB = Object.assign({}, input, { emergencyDM: true });
-    var a = searchCover(inA, opts, t0 + opts.timeLimit * 0.5);
-    var b = searchCover(inB, opts, deadline);
-    [[], a.covers.map(function (c) { return [c.start, c.end]; })].forEach(function (cv) {
-      var alt = finishCover(inB, { covers: cv, hours: cv.reduce(function (h, c) { return h + (c[1] - c[0]); }, 0) / 60 }, false, 0, opts);
-      var key = function (x) { return [x.clears ? 0 : 1, x.clears ? 0 : x.uncovered + x.breaches, x.hours, x.dmSlots]; };
-      var ka = key(alt), kb = key(b);
-      for (var i = 0; i < ka.length; i++) { if (ka[i] < kb[i]) { alt.timedOut = b.timedOut; alt.evals = b.evals; b = alt; break; } if (ka[i] > kb[i]) break; }
+    var T = opts.timeLimit, timedOut = false;
+    var inN = Object.assign({}, input, { emergencyDM: false }), inE = Object.assign({}, input, { emergencyDM: true });
+    var inH = Object.assign({}, inE, { dmHeavy: true });
+    var sN = searchCover(inN, opts, t0 + T * 0.40);
+    var sE = searchCover(inE, opts, t0 + T * 0.65);
+    var sY = searchCover(inN, opts, t0 + T * 0.85, 'easy');
+    var sH = searchCover(inH, opts, t0 + T);
+    [sN, sE, sY, sH].forEach(function (x) { if (x.timedOut) timedOut = true; });
+    var byHours = function (x) { return [x.hours, x.covers.length, x.dm]; };
+    var byPeople = function (x) { return [x.covers.length, x.hours, x.dm]; };
+    var normal = finishCover(inN, pick(sN.all, byHours) || { covers: [] }, opts);
+    // emergency: own search, normal's shifts, or no cover at all under emergency rules - cheapest clearing one
+    var eCands = sE.all.concat([{ covers: normal.covers.map(function (c) { return [c.start, c.end]; }), prob: normal.clears ? 0 : 1 }]);
+    eCands.forEach(function (x) { if (x.hours == null) x.hours = x.covers.reduce(function (h, c) { return h + (c[1] - c[0]); }, 0) / 60; if (x.dm == null) x.dm = 0; });
+    var emergency = finishCover(inE, pick(eCands, byHours) || { covers: [] }, opts);
+    if (!emergency.clears || emergency.hours > normal.hours) emergency = finishCover(inE, { covers: normal.covers.map(function (c) { return [c.start, c.end]; }) }, opts);
+    var people = finishCover(inN, pick(sN.all.concat(sY.all), byPeople) || { covers: [] }, opts);
+    var easy = finishCover(inN, pick(sY.all, byPeople) || { covers: [] }, opts);
+    var heavy = finishCover(inH, pick(sH.all, byHours) || { covers: [] }, opts);
+    var none = run(inE);
+
+    var list = [
+      { key: 'normal', label: 'Fewest cover hours (normal DM rules)', o: normal },
+      { key: 'emergency', label: 'Fewest cover hours (emergency DM rules)', o: emergency },
+      { key: 'people', label: 'Fewest people called in', o: people },
+      { key: 'easy', label: 'Easiest to staff', o: easy },
+      { key: 'dmHeavy', label: 'DM-heavy', o: heavy }
+    ];
+    var minH = normal.hours, merged = [], shown = [];
+    var sig = function (o) { return JSON.stringify([o.covers, o.dmRuns.map(function (r) { return [r.start, r.end]; })]); };
+    list.forEach(function (it) {
+      var o = it.o;
+      if (!o.clears) { merged.push(it.label + ' (dropped: does not clear every rule)'); return; }
+      var same = shown.filter(function (x) { return sig(x.o) === sig(o); })[0];
+      if (same) { merged.push(it.label + ' = ' + same.label + (it.key === 'emergency' ? ' (same hours: ' + whyNoSaving(o) + ')' : '')); return; }
+      // one-line trade-off
+      var extra = o.hours - minH, t;
+      if (it.key === 'normal') t = 'fewest extra hours with normal DM runs (max 90 min)';
+      else if (it.key === 'emergency') t = o.hours < minH ? 'fewer hours: the DM does runs of up to 120 min'
+        : 'same hours as normal rules: ' + whyNoSaving(o);
+      else if (it.key === 'people') t = o.people < normal.people ? 'fewer calls (' + o.people + '), ' + (extra > 0 ? 'more hours (+' + extra + ' h)' : 'same hours')
+        : (extra > 0 ? 'more hours (+' + extra + ' h) for the same number of calls' : 'same hours and calls as the fewest-hours answer');
+      else if (it.key === 'easy') t = 'one call per shift, start and end at a pool time or shift edge' + (extra > 0 ? '; more hours (+' + extra + ' h)' : '');
+      else t = 'DM poolside ' + o.dmTotal + ' min (as much as the rules allow)' + (extra > 0 ? '; more hours (+' + extra + ' h)' : extra < 0 ? '; fewer hours' : '');
+      shown.push({ key: it.key, label: it.label, o: o, tradeoff: t });
     });
-    return { needed: true, shortage: sh, A: a, B: b, timedOut: a.timedOut || b.timedOut, ms: Date.now() - t0 };
+    var anyClear = shown.length > 0;
+    if (!anyClear) shown.push({ key: 'normal', label: 'Best partial (does not clear everything)', o: normal, tradeoff: 'no option clears the shortage within ' + opts.maxCovers + ' cover shifts' });
+    var minPeople = shown.reduce(function (m, x) { return Math.min(m, x.o.people); }, Infinity);
+    return {
+      needed: true, shortage: sh, none: { result: none, uncoveredHours: uncoveredHours(none), items: shortage(none.ctx, none.flags).items },
+      hoursUncoveredBefore: uncoveredHours(base), options: shown, merged: merged, anyClear: anyClear,
+      minPeople: minPeople, severalNeeded: anyClear && minPeople > 1,
+      // kept for earlier callers: A = fewest hours normal, B = fewest hours emergency
+      A: Object.assign({}, normal, { timedOut: timedOut }), B: Object.assign({}, emergency, { timedOut: timedOut }),
+      timedOut: timedOut, ms: Date.now() - t0
+    };
+  }
+  // Why emergency rules give no saving (same hours as normal rules).
+  function whyNoSaving(o) {
+    if (!o.dmRuns.some(function (r) { return r.min > 90; })) return 'the DM never needs a run over 90 min, so 2-hour runs save nothing';
+    return 'longer DM runs do not remove the need for the same cover shifts (the DM still needs a slot off after each run)';
   }
 
   // Both styles, for the two tabs.
@@ -1870,27 +1955,21 @@ if (typeof module !== 'undefined') module.exports = Engine;
       lastCover = o;
       var h = '<h2>Shortage</h2><ul>' + sh.items.map(function (x) { return '<li class="bad">' + esc(x) + '</li>'; }).join('') + '</ul><h2>Cover needed</h2>';
       if (o.timedOut) h += '<div class="bad">Search stopped at the 2-second limit: best options found so far are shown.</div>';
-      if (!o.A.clears && !o.B.clears) h += '<div class="bad">No option clears the shortage within ' + cap + ' cover shifts. Best partial option shown. Pools are not closed automatically.</div>';
-      [['A', 'normal DM rules'], ['B', 'emergency DM rules']].forEach(function (k) {
-        var x = o[k[0]];
-        h += '<div class="opt"><b>Option ' + k[0] + '</b> (' + k[1] + '): ' +
-          (x.covers.length ? x.covers.map(function (c, i) { return 'COVER ' + (i + 1) + ' ' + fmt(c.start) + '-' + fmt(c.end); }).join(', ') : 'no cover shift') +
-          ' &middot; ' + x.hours + ' extra hours &middot; DM slots ' + x.dmSlots + ' &middot; ' +
-          (x.clears ? '<span class="ok">clears every uncovered slot and 90-minute breach</span>'
-                    : '<span class="bad">does not clear everything (' + x.uncovered + ' uncovered, ' + x.breaches + ' breaches)</span>') +
-          (x.capReached ? ' &middot; <span class="bad">cap reached, try raising it</span>' : '') +
-          ' <button class="secondary applyCover" data-opt="' + k[0] + '"' + (x.covers.length ? '' : ' disabled') + '>Apply option ' + k[0] + '</button>';
-        if (k[0] === 'B') {
-          // Emergency option: the DM's actual runs, and why there is no long run if none passes 90.
-          var runs = x.dmRuns;
-          h += '<div>DM runs: ' + (runs.length ? runs.map(function (r) { return fmt(r.start) + '-' + fmt(r.end) + ' (' + r.min + ' min)'; }).join(', ') : 'none') + '</div>';
-          if (!runs.some(function (r) { return r.min > 90; })) {
-            h += '<div class="hint">No DM run is longer than 90 minutes: with ' + (x.covers.length ? 'these cover shifts' : 'this staffing') +
-                 ' the DM always has someone to hand over to, so the 2-hour emergency runs are not needed.</div>';
-          }
-        }
-        h += '</div>';
+      if (!o.anyClear) h += '<div class="bad">No option clears the shortage within ' + cap + ' cover shifts. Best partial option shown. Pools are not closed automatically.</div>';
+      if (o.severalNeeded) h += '<div class="bad">This shortage needs several cover people: at least ' + o.minPeople + '.</div>';
+      h += '<div>Hours uncovered before cover: ' + o.hoursUncoveredBefore + ' h</div>';
+      h += '<table class="opts"><tr><th>Option</th><th>Cover shifts</th><th>Extra hours</th><th>People</th><th>DM poolside / longest run</th><th>Longest lifeguard run</th><th>Trade-off</th><th></th></tr>';
+      h += '<tr><td><b>No cover (DM only)</b></td><td colspan="6">' + (o.none.items.length ? esc(o.none.items.join('; ')) : 'nothing uncovered') + '</td><td></td></tr>';
+      o.options.forEach(function (x, i) {
+        var c = x.o;
+        h += '<tr><td><b>' + esc(x.label) + '</b></td><td>' +
+          (c.covers.length ? c.covers.map(function (cv, k) { return 'COVER ' + (k + 1) + ' ' + fmt(cv.start) + '-' + fmt(cv.end); }).join(', ') : 'none') + '</td>' +
+          '<td>' + c.hours + '</td><td>' + c.people + '</td><td>' + c.dmTotal + ' min / ' + c.dmLongest + ' min</td><td>' + c.lgLongest + ' min</td>' +
+          '<td>' + esc(x.tradeoff) + (c.capReached ? ' <span class="bad">cap reached, try raising it</span>' : '') + '</td>' +
+          '<td><button class="secondary applyCover" data-opt="' + i + '"' + (c.covers.length ? '' : ' disabled') + '>Apply</button></td></tr>';
       });
+      h += '</table>';
+      if (o.merged.length) h += '<div class="hint">Merged or dropped: ' + esc(o.merged.join('; ')) + '</div>';
       panel.innerHTML = h;
     }, 50);
   }
@@ -1898,11 +1977,10 @@ if (typeof module !== 'undefined') module.exports = Engine;
   $('coverPanel').addEventListener('click', function (e) {
     var b = e.target.closest('button.applyCover');
     if (!b || !lastCover) return;
-    var x = lastCover[b.dataset.opt];
+    var x = lastCover.options[+b.dataset.opt].o;
     var next = Engine.withCovers(readInputs(), x.covers.map(function (c) { return [c.start, c.end]; }));
     $('staffText').value = next.staffText;
-    if (b.dataset.opt === 'B') $('emergencyDM').checked = true;
-    if (b.dataset.opt === 'A') $('emergencyDM').checked = false;
+    $('emergencyDM').checked = !!x.emergencyDM;   // emergency-rule options switch emergency mode on
     $('status').textContent = 'Building...';
     setTimeout(buildMatrix, 10);
   });

@@ -20,7 +20,7 @@ const { ctx, labels, flags } = res;
 const T = Engine.parseTime, isPool = Engine.isPool;
 // Matrices printed: the batch-4 weekday test; set ALL=1 to also print the TEST DAY and test 2.
 const SHOW_ALL = !!process.env.ALL;
-console.log('TEST DAY'); console.log(Engine.textMatrix(ctx, labels, flags));
+if (SHOW_ALL) { console.log('TEST DAY'); console.log(Engine.textMatrix(ctx, labels, flags)); }
 
 // TEST 2: the TEST DAY with L2 08:15-17:00 and L3 09:30-16:30 (parties 14:00, 15:00, 16:00)
 const input2 = Object.assign({}, input, {
@@ -56,9 +56,9 @@ if (SHOW_ALL) { console.log('\nTEST 5 (understaffed weekday)\nShortage:'); cov.s
 const applied = {};
 [['A', false], ['B', true]].forEach(([k, em]) => {
   const x = cov[k];
-  console.log(`\nUnderstaffed weekday + Option ${k} (${em ? 'emergency' : 'normal'} DM rules): ${shiftsOf(x)}`);
+  if (SHOW_ALL) console.log(`\nUnderstaffed weekday + Option ${k} (${em ? 'emergency' : 'normal'} DM rules): ${shiftsOf(x)}`);
   applied[k] = Engine.run(Engine.withCovers(Object.assign({}, input5, { emergencyDM: em }), x.covers.map(c => [c.start, c.end])));
-  console.log(Engine.textMatrix(applied[k].ctx, applied[k].labels, applied[k].flags));
+  if (SHOW_ALL) console.log(Engine.textMatrix(applied[k].ctx, applied[k].labels, applied[k].flags));
 });
 
 // ---------- helpers ----------
@@ -383,12 +383,41 @@ const xEngine = wkCloser.length === 2 && wkCloser.every(p => wk.labels[wk.ctx.pe
 // Lowest cover hours found (normal rules should be near 9.5 h: one cover about 12:00-21:30)
 {
   const fmtRuns = x => x.dmRuns.map(r => Engine.fmt(r.start) + '-' + Engine.fmt(r.end) + ' (' + r.min + ')').join(', ');
-  console.log(`\nUnderstaffed weekday: lowest cover hours found: A ${cov.A.hours} h (${shiftsOf(cov.A)}), B ${cov.B.hours} h (${shiftsOf(cov.B)}); search ${cov.ms} ms${cov.timedOut ? ' (time limit hit)' : ''}`);
-  console.log(`Option B DM runs: ${fmtRuns(cov.B)}`);
+  if (SHOW_ALL) console.log(`\nUnderstaffed weekday: lowest cover hours found: A ${cov.A.hours} h (${shiftsOf(cov.A)}), B ${cov.B.hours} h (${shiftsOf(cov.B)}); search ${cov.ms} ms${cov.timedOut ? ' (time limit hit)' : ''}`);
+  if (SHOW_ALL) console.log(`Option B DM runs: ${fmtRuns(cov.B)}`);
   if (cov.A.hours > 11) {
     const probe = Engine.run(Engine.withCovers(input5, [[T('12:00'), T('21:30')]]));
     console.log('Above 11 h. A single cover 12:00-21:30 is blocked by: ' + (probe.flags.breaches.concat(probe.flags.uncovered).join('; ') || 'nothing (search missed it)'));
   }
+}
+
+// TEST 6 (batch 9): cover option menu. COVER_DAY can be replaced by any day with a shortage.
+const COVER_DAY = input5;
+function optionTable(minLen) {
+  const o = Engine.coverOptions(COVER_DAY, { minLen, maxCovers: 3, timeLimit: 2000 });
+  const sh = x => x.o.covers.map((c, i) => 'COVER ' + (i + 1) + ' ' + Engine.fmt(c.start) + '-' + Engine.fmt(c.end)).join(', ') || 'none';
+  console.log(`\nCOVER OPTIONS (minimum cover shift ${minLen} min; hours uncovered before cover ${o.hoursUncoveredBefore} h; search ${o.ms} ms${o.timedOut ? ', time limit hit' : ''})`);
+  console.log('  No cover (DM only): ' + (o.none.items.join('; ') || 'nothing uncovered'));
+  o.options.forEach(x => console.log(`  ${x.label}: ${sh(x)} | ${x.o.hours} h | ${x.o.people} people | DM ${x.o.dmTotal} min, longest ${x.o.dmLongest} | longest lifeguard run ${x.o.lgLongest} | ${x.tradeoff}`));
+  if (o.severalNeeded) console.log(`  Several cover people needed: at least ${o.minPeople}`);
+  console.log('  Merged: ' + (o.merged.join('; ') || 'none'));
+  return o;
+}
+const menu = optionTable(120);
+{
+  const minH = menu.options.find(x => x.key === 'normal');
+  check('ss. no option has more hours than fewest-hours (normal) unless its trade-off says why',
+    menu.options.every(x => x.o.hours <= menu.A.hours || /more hours/.test(x.tradeoff)), `fewest normal: ${menu.A.hours} h`);
+  check('tt. emergency option hours <= normal option hours', menu.B.hours <= menu.A.hours, `normal ${menu.A.hours} h, emergency ${menu.B.hours} h`);
+  const bad = menu.options.filter(x => {
+    const r = Engine.run(Engine.withCovers(Object.assign({}, COVER_DAY, { emergencyDM: x.o.emergencyDM }), x.o.covers.map(c => [c.start, c.end])));
+    return r.flags.uncovered.length || r.flags.breaches.length;
+  }).map(x => x.label);
+  check('uu. every listed option clears every uncovered slot and 90-minute breach when applied', !bad.length && menu.options.length > 0,
+    `${menu.options.length} options; failing: ${bad.join(', ') || 'none'}`);
+  const menu60 = optionTable(60);
+  check('vv. minimum cover shift 60: re-run, hours printed above', menu60.options.length > 0 && menu60.A.hours <= menu.A.hours,
+    `normal ${menu60.A.hours} h, emergency ${menu60.B.hours} h (was ${menu.A.hours} / ${menu.B.hours} at 120)`);
 }
 
 // ff-kk: cover options
