@@ -380,6 +380,17 @@ const xEngine = wkCloser.length === 2 && wkCloser.every(p => wk.labels[wk.ctx.pe
   global.eeText = styles.map(r => r.style.split(' ')[0] + ': ' + r.flags.summary.text).join(' | ');
 }
 
+// Lowest cover hours found (normal rules should be near 9.5 h: one cover about 12:00-21:30)
+{
+  const fmtRuns = x => x.dmRuns.map(r => Engine.fmt(r.start) + '-' + Engine.fmt(r.end) + ' (' + r.min + ')').join(', ');
+  console.log(`\nUnderstaffed weekday: lowest cover hours found: A ${cov.A.hours} h (${shiftsOf(cov.A)}), B ${cov.B.hours} h (${shiftsOf(cov.B)}); search ${cov.ms} ms${cov.timedOut ? ' (time limit hit)' : ''}`);
+  console.log(`Option B DM runs: ${fmtRuns(cov.B)}`);
+  if (cov.A.hours > 11) {
+    const probe = Engine.run(Engine.withCovers(input5, [[T('12:00'), T('21:30')]]));
+    console.log('Above 11 h. A single cover 12:00-21:30 is blocked by: ' + (probe.flags.breaches.concat(probe.flags.uncovered).join('; ') || 'nothing (search missed it)'));
+  }
+}
+
 // ff-kk: cover options
 {
   const dmRuns = r => {   // DM runs (minutes) and the off minutes before each next run

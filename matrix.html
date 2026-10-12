@@ -154,6 +154,7 @@
       <label><input id="leaversInto20" type="checkbox"> Let leavers rotate into the next 20-min slot</label>
       <label><input id="emergencyDM" type="checkbox"> Emergency mode (DM may do 2-hour runs)</label>
       <label>Cover shift minimum <input id="coverMin" class="num" type="number" min="30" step="30" value="120"> min</label>
+      <label>Max cover shifts <input id="coverMax" class="num" type="number" min="1" max="5" value="3"></label>
       <div style="margin-top:10px"><button id="buildBtn">Build matrix</button></div>
       <div style="margin-top:8px"><button id="loadExample" class="secondary" type="button">Load example day</button></div>
       <div id="inputErrors" class="errors"></div>
@@ -1476,25 +1477,40 @@ var Engine = (function () {
   }
 
   /*
-   * Cover search: cheapest extra cover for a shortage. Greedy: add one cover shift at a time (at most
-   * 3), choosing among shifts built around the remaining problem windows the one that leaves the fewest
-   * problems, then the fewest extra hours, then the fewest DM slots; then trim each shift while it still
-   * clears everything. Shifts start and end on slot boundaries inside the centre hours and last at least
-   * opts.minLen minutes. Candidates are scored with a narrow search; the result is re-checked with the
-   * normal one. Stops at the best found when the time limit is reached.
+   * Cover search: cheapest extra cover for a shortage.
+   *  1. Shortage windows first: stretches where the lifeguards plus the DM cannot meet the rules
+   *     (uncovered slots and runs over the limit in a build without cover).
+   *  2. Candidate start/end times: slot boundaries at the edges of those windows, pool open/close
+   *     times and staff shift edges (inside the centre hours). A candidate shift must overlap a window
+   *     and last at least opts.minLen minutes.
+   *  3. Every single shift is scored (including one long shift over all windows), then combinations
+   *     of 2 up to opts.maxCovers shifts built from the most useful singles, skipping any combination
+   *     already dearer than the best clearing answer. Order of preference: fewest remaining problems,
+   *     then fewest extra hours, then fewest DM slots.
+   *  Candidates are scored with a narrow search; the answer is re-checked with the normal one.
+   *  Stops at the time limit and keeps the best found.
    */
   function searchCover(input, opts, deadline) {
     var base = run(Object.assign({}, input, { beamWidth: opts.beam }));
-    var ctx0 = base.ctx, bounds = ctx0.slots.map(function (s) { return s.start; }).concat([ctx0.slots[ctx0.slots.length - 1].end]);
+    var ctx0 = base.ctx, slots0 = ctx0.slots;
     var cOpen = parseTime(input.centreOpen), cClose = parseTime(input.centreClose);
-    bounds = bounds.filter(function (b) { return b >= cOpen && b <= cClose; });
-    var snapDown = function (x) { var b = bounds[0]; bounds.forEach(function (y) { if (y <= x) b = y; }); return b; };
-    var snapUp = function (x) { var b = bounds[bounds.length - 1]; for (var i = bounds.length - 1; i >= 0; i--) if (bounds[i] >= x) b = bounds[i]; return b; };
-    function shift(a, b) {
-      a = snapDown(Math.max(a, cOpen)); b = snapUp(Math.min(b, cClose));
-      if (b - a < opts.minLen) { b = snapUp(Math.min(cClose, a + opts.minLen)); if (b - a < opts.minLen) a = snapDown(Math.max(cOpen, b - opts.minLen)); }
-      return b - a >= opts.minLen ? [a, b] : null;
-    }
+    var bounds = slots0.map(function (s) { return s.start; }).concat([slots0[slots0.length - 1].end])
+      .filter(function (x) { return x >= cOpen && x <= cClose; });
+    var windows = problemWindows(base);
+    // candidate time points, snapped to the slot boundaries on either side
+    var raw = [];
+    windows.forEach(function (w) { raw.push(w[0], w[1]); });
+    ctx0.mpSegs.concat(ctx0.tpWins).forEach(function (w) { raw.push(w[0], w[1]); });
+    ctx0.people.forEach(function (p) { raw.push(p.start, p.end); });
+    var pts = {};
+    raw.forEach(function (x) {
+      var lo = null, hi = null;
+      bounds.forEach(function (y) { if (y <= x) lo = y; if (hi === null && y >= x) hi = y; });
+      if (lo !== null) pts[lo] = 1;
+      if (hi !== null) pts[hi] = 1;
+    });
+    pts = Object.keys(pts).map(Number).sort(function (x, y) { return x - y; });
+
     var timedOut = false, evals = 0;
     function score(covers) {
       if (Date.now() > deadline) { timedOut = true; return null; }
@@ -1505,56 +1521,87 @@ var Engine = (function () {
     }
     function better(x, y) { return !y || x.prob < y.prob || (x.prob === y.prob && (x.hours < y.hours || (x.hours === y.hours && x.dm < y.dm))); }
     var best = { covers: [], r: base, prob: problemScore(base), hours: 0, dm: base.flags.summary.dmSlots };
-    for (var k = 0; k < opts.maxCovers && best.prob > 0 && !timedOut; k++) {
-      var wins = problemWindows(best.r), cands = [], seen = {};
-      var add = function (c) { if (c && !seen[c.join()]) { seen[c.join()] = 1; cands.push(c); } };
-      if (wins.length) add(shift(wins[0][0], wins[wins.length - 1][1]));            // one shift over all problems
-      wins.forEach(function (w) {
-        [0, 30, 60].forEach(function (da) { [0, 30, 60].forEach(function (db) { add(shift(w[0] - da, w[1] + db)); }); });
-        add(shift(w[0], w[0] + opts.minLen)); add(shift(w[1] - opts.minLen, w[1]));
-      });
-      var stepBest = null;
-      for (var c = 0; c < cands.length && !timedOut; c++) {
-        var sc = score(best.covers.concat([cands[c]]));
-        if (sc && better(sc, stepBest)) stepBest = sc;
-      }
-      if (!stepBest || stepBest.prob >= best.prob) break;
-      best = stepBest;
+    var overlapsWin = function (c) { return windows.some(function (w) { return c[0] < w[1] && w[0] < c[1]; }); };
+
+    // singles
+    var singles = [];
+    for (var i = 0; i < pts.length; i++) for (var j = i + 1; j < pts.length; j++) {
+      var c = [pts[i], pts[j]];
+      if (c[1] - c[0] >= opts.minLen && overlapsWin(c)) singles.push(c);
     }
-    // Trim: shorten each shift (start later / end earlier) while the result stays as good.
-    [120, 60, 30].forEach(function (step) {
-      for (var i = 0; i < best.covers.length && !timedOut; i++) {
-        for (var side = 0; side < 2 && !timedOut; side++) {
-          for (;;) {
-            var cv = best.covers.slice(), c0 = cv[i].slice();
-            if (side === 0) c0[0] += step; else c0[1] -= step;
-            if (c0[1] - c0[0] < opts.minLen || bounds.indexOf(c0[0]) < 0 || bounds.indexOf(c0[1]) < 0) break;
-            cv[i] = c0;
-            var sc2 = score(cv);
-            if (!sc2 || sc2.prob > best.prob) break;
-            best = sc2;
-          }
+    var scored = [];
+    for (var k = 0; k < singles.length && !timedOut; k++) {
+      var sc = score([singles[k]]);
+      if (!sc) break;
+      scored.push(sc);
+      if (better(sc, best)) best = sc;
+    }
+    // combinations of 2..maxCovers shifts from the most useful singles
+    scored.sort(function (x, y) { return (x.prob - y.prob) || (x.hours - y.hours); });
+    var top = scored.slice(0, 10).map(function (x) { return x.covers[0]; });
+    var level = top.map(function (c) { return [c]; });
+    for (var n = 2; n <= opts.maxCovers && !timedOut && top.length > 1; n++) {
+      var nextLevel = [];
+      for (var a = 0; a < level.length && !timedOut; a++) {
+        for (var b2 = 0; b2 < top.length && !timedOut; b2++) {
+          var last = level[a][level[a].length - 1];
+          if (top.indexOf(top[b2]) <= top.indexOf(last)) continue;          // each combination once
+          var combo = level[a].concat([top[b2]]);
+          var hrs = combo.reduce(function (h, c) { return h + (c[1] - c[0]); }, 0) / 60;
+          if (best.prob === 0 && hrs >= best.hours) continue;               // already dearer than best answer
+          var sc2 = score(combo);
+          if (!sc2) break;
+          if (better(sc2, best)) best = sc2;
+          nextLevel.push(sc2);
         }
       }
-    });
-    // Re-check the chosen covers with the normal search.
-    var final = run(withCovers(input, best.covers));
+      nextLevel.sort(function (x, y) { return (x.prob - y.prob) || (x.hours - y.hours); });
+      level = nextLevel.slice(0, 6).map(function (x) { return x.covers; });
+    }
+    return finishCover(input, best, timedOut, evals, opts);
+  }
+  function finishCover(input, best, timedOut, evals, opts) {
+    var final = run(withCovers(input, best.covers));     // re-check with the normal search
     return {
       covers: best.covers.map(function (c) { return { start: c[0], end: c[1] }; }),
       hours: best.hours, dmSlots: final.flags.summary.dmSlots,
       clears: problemScore(final) === 0, uncovered: final.flags.uncovered.length, breaches: final.flags.breaches.length,
+      capReached: best.covers.length >= opts.maxCovers, dmRuns: dmRuns(final),
       result: final, timedOut: timedOut, evals: evals
     };
   }
+  // The DM's actual runs (start, end, minutes) in a result.
+  function dmRuns(r) {
+    var out = [];
+    r.ctx.people.forEach(function (p, i) {
+      if (!p.dm) return;
+      var run0 = null;
+      r.labels[i].forEach(function (l, t) {
+        if (isPool(l)) { if (!run0) out.push(run0 = { id: p.id, start: r.ctx.slots[t].start, end: 0, min: 0 }); run0.end = r.ctx.slots[t].end; run0.min += r.ctx.slots[t].len; }
+        else run0 = null;
+      });
+    });
+    return out;
+  }
 
   // Cover options for a shortage: A with normal DM rules, B with emergency DM rules.
+  // B is never worse than A: A's shifts and "no cover at all" are also tried under emergency rules,
+  // and B keeps whichever clears the shortage with the fewest extra hours.
   function coverOptions(input, opts) {
     opts = Object.assign({ minLen: 120, maxCovers: 3, timeLimit: 2000, beam: 30 }, opts || {});
+    opts.maxCovers = Math.max(1, Math.min(5, opts.maxCovers | 0 || 3));
     var t0 = Date.now(), base = run(input), sh = shortage(base.ctx, base.flags);
     if (!sh.any) return { needed: false, shortage: sh, ms: Date.now() - t0 };
     var deadline = t0 + opts.timeLimit;
-    var a = searchCover(Object.assign({}, input, { emergencyDM: false }), opts, t0 + opts.timeLimit * 0.5);
-    var b = searchCover(Object.assign({}, input, { emergencyDM: true }), opts, deadline);
+    var inA = Object.assign({}, input, { emergencyDM: false }), inB = Object.assign({}, input, { emergencyDM: true });
+    var a = searchCover(inA, opts, t0 + opts.timeLimit * 0.5);
+    var b = searchCover(inB, opts, deadline);
+    [[], a.covers.map(function (c) { return [c.start, c.end]; })].forEach(function (cv) {
+      var alt = finishCover(inB, { covers: cv, hours: cv.reduce(function (h, c) { return h + (c[1] - c[0]); }, 0) / 60 }, false, 0, opts);
+      var key = function (x) { return [x.clears ? 0 : 1, x.clears ? 0 : x.uncovered + x.breaches, x.hours, x.dmSlots]; };
+      var ka = key(alt), kb = key(b);
+      for (var i = 0; i < ka.length; i++) { if (ka[i] < kb[i]) { alt.timedOut = b.timedOut; alt.evals = b.evals; b = alt; break; } if (ka[i] > kb[i]) break; }
+    });
     return { needed: true, shortage: sh, A: a, B: b, timedOut: a.timedOut || b.timedOut, ms: Date.now() - t0 };
   }
 
@@ -1653,6 +1700,7 @@ if (typeof module !== 'undefined') module.exports = Engine;
     o.leaversInto20 = $('leaversInto20').checked;
     o.emergencyDM = $('emergencyDM').checked;
     o.coverMin = $('coverMin').value;
+    o.coverMax = $('coverMax').value;
     return o;
   }
   function writeInputs(o) {
@@ -1816,12 +1864,13 @@ if (typeof module !== 'undefined') module.exports = Engine;
     setTimeout(function () {
       if (buildId !== buildCounter) return;
       var min = Math.max(30, parseInt(inputs.coverMin, 10) || 120);
-      var o = Engine.coverOptions(Object.assign({}, inputs, { style: activeStyle }), { minLen: min, maxCovers: 3, timeLimit: 2000 });
+      var cap = Math.max(1, Math.min(5, parseInt(inputs.coverMax, 10) || 3));
+      var o = Engine.coverOptions(Object.assign({}, inputs, { style: activeStyle }), { minLen: min, maxCovers: cap, timeLimit: 2000 });
       if (buildId !== buildCounter) return;
       lastCover = o;
       var h = '<h2>Shortage</h2><ul>' + sh.items.map(function (x) { return '<li class="bad">' + esc(x) + '</li>'; }).join('') + '</ul><h2>Cover needed</h2>';
       if (o.timedOut) h += '<div class="bad">Search stopped at the 2-second limit: best options found so far are shown.</div>';
-      if (!o.A.clears && !o.B.clears) h += '<div class="bad">No option clears the shortage within 3 cover shifts. Best partial option shown. Pools are not closed automatically.</div>';
+      if (!o.A.clears && !o.B.clears) h += '<div class="bad">No option clears the shortage within ' + cap + ' cover shifts. Best partial option shown. Pools are not closed automatically.</div>';
       [['A', 'normal DM rules'], ['B', 'emergency DM rules']].forEach(function (k) {
         var x = o[k[0]];
         h += '<div class="opt"><b>Option ' + k[0] + '</b> (' + k[1] + '): ' +
@@ -1829,7 +1878,18 @@ if (typeof module !== 'undefined') module.exports = Engine;
           ' &middot; ' + x.hours + ' extra hours &middot; DM slots ' + x.dmSlots + ' &middot; ' +
           (x.clears ? '<span class="ok">clears every uncovered slot and 90-minute breach</span>'
                     : '<span class="bad">does not clear everything (' + x.uncovered + ' uncovered, ' + x.breaches + ' breaches)</span>') +
-          ' <button class="secondary applyCover" data-opt="' + k[0] + '"' + (x.covers.length ? '' : ' disabled') + '>Apply option ' + k[0] + '</button></div>';
+          (x.capReached ? ' &middot; <span class="bad">cap reached, try raising it</span>' : '') +
+          ' <button class="secondary applyCover" data-opt="' + k[0] + '"' + (x.covers.length ? '' : ' disabled') + '>Apply option ' + k[0] + '</button>';
+        if (k[0] === 'B') {
+          // Emergency option: the DM's actual runs, and why there is no long run if none passes 90.
+          var runs = x.dmRuns;
+          h += '<div>DM runs: ' + (runs.length ? runs.map(function (r) { return fmt(r.start) + '-' + fmt(r.end) + ' (' + r.min + ' min)'; }).join(', ') : 'none') + '</div>';
+          if (!runs.some(function (r) { return r.min > 90; })) {
+            h += '<div class="hint">No DM run is longer than 90 minutes: with ' + (x.covers.length ? 'these cover shifts' : 'this staffing') +
+                 ' the DM always has someone to hand over to, so the 2-hour emergency runs are not needed.</div>';
+          }
+        }
+        h += '</div>';
       });
       panel.innerHTML = h;
     }, 50);
