@@ -398,7 +398,11 @@ function optionTable(minLen) {
   const sh = x => x.o.covers.map((c, i) => 'COVER ' + (i + 1) + ' ' + Engine.fmt(c.start) + '-' + Engine.fmt(c.end)).join(', ') || 'none';
   console.log(`\nCOVER OPTIONS (minimum cover shift ${minLen} min; hours uncovered before cover ${o.hoursUncoveredBefore} h; search ${o.ms} ms${o.timedOut ? ', time limit hit' : ''})`);
   console.log('  No cover (DM only): ' + (o.none.items.join('; ') || 'nothing uncovered'));
-  o.options.forEach(x => console.log(`  ${x.label}: ${sh(x)} | ${x.o.hours} h | ${x.o.people} people | DM ${x.o.dmTotal} min, longest ${x.o.dmLongest} | longest lifeguard run ${x.o.lgLongest} | ${x.tradeoff}`));
+  o.options.forEach(x => {
+    console.log(`  ${x.label}: ${sh(x)} | ${x.o.hours} h | ${x.o.people} people | DM ${x.o.dmTotal} min, longest ${x.o.dmLongest} | longest lifeguard run ${x.o.lgLongest} | ${x.tradeoff}`);
+    x.o.covers.forEach((c, i) => console.log(`      COVER ${i + 1} ${Engine.fmt(c.start)}-${Engine.fmt(c.end)} why: ${x.o.why[i]}`));
+    console.log(`      hours check: ${x.o.hoursCheck}`);
+  });
   if (o.severalNeeded) console.log(`  Several cover people needed: at least ${o.minPeople}`);
   console.log('  Merged: ' + (o.merged.join('; ') || 'none'));
   return o;
@@ -418,6 +422,39 @@ const menu = optionTable(120);
   const menu60 = optionTable(60);
   check('vv. minimum cover shift 60: re-run, hours printed above', menu60.options.length > 0 && menu60.A.hours <= menu.A.hours,
     `normal ${menu60.A.hours} h, emergency ${menu60.B.hours} h (was ${menu.A.hours} / ${menu.B.hours} at 120)`);
+}
+
+// ww-zz: baseline-first cover, pruning
+function coverChecks(day, o) {
+  const issues = { ww: [], xx: [], yy: [] };
+  o.options.forEach(x => {
+    const inX = Object.assign({}, day, { emergencyDM: x.o.emergencyDM, dmHeavy: x.o.dmHeavy });
+    const wins = Engine.problemWindows(Engine.run(inX));          // what the no-cover baseline cannot handle
+    // ww: needed spans inside the baseline's problem windows; anything beyond is shown padding
+    x.o.neededSpans.forEach(c => { if (!wins.some(w => w[0] <= c[0] && c[1] <= w[1])) issues.ww.push(x.label + ' ' + Engine.fmt(c[0]) + '-' + Engine.fmt(c[1])); });
+    const pad = x.o.hours - x.o.neededSpans.reduce((h, c) => h + (c[1] - c[0]), 0) / 60;
+    if (pad > 0 && !/bought .* to cover .* needed/.test(x.o.hoursCheck)) issues.ww.push(x.label + ' padding not shown');
+    // xx: removing any cover shift breaks something
+    x.o.covers.forEach((c, i) => {
+      const others = x.o.covers.filter((_, k) => k !== i).map(cv => [cv.start, cv.end]);
+      const r = Engine.run(Engine.withCovers(inX, others));
+      if (!r.flags.uncovered.length && !r.flags.breaches.length) issues.xx.push(x.label + ' COVER ' + (i + 1));
+    });
+    if (x.o.emergencyDM && x.o.hours > o.A.hours) issues.yy.push(x.label + ' ' + x.o.hours + ' h');
+  });
+  return issues;
+}
+{
+  const dmAllDay = Object.assign({}, input5, { staffText: 'DM, 05:00, 22:30\nL1, 05:00, 14:00\nL2, 14:00, 22:30' });
+  const oz = Engine.coverOptions(dmAllDay, { minLen: 120, maxCovers: 3, timeLimit: 2000 });
+  const c1 = coverChecks(COVER_DAY, menu), c2 = coverChecks(dmAllDay, oz);
+  check('ww. no cover shift over a stretch the no-cover baseline covers (apart from shown padding)', !c1.ww.length && !c2.ww.length, c1.ww.concat(c2.ww).join(', ') || 'none');
+  check('xx. removing any cover shift from any option causes an uncovered slot or breach', !c1.xx.length && !c2.xx.length, c1.xx.concat(c2.xx).join(', ') || 'every shift is needed');
+  check('yy. emergency options: cover hours <= normal-rules option', !c1.yy.length && !c2.yy.length,
+    `understaffed: normal ${menu.A.hours} h, emergency ${menu.B.hours} h; DM all day: normal ${oz.A.hours} h, emergency ${oz.B.hours} h`);
+  const morning = oz.options.filter(x => x.o.covers.some(c => c.start < T('12:00'))).map(x => x.label);
+  check('zz. weekday with DM all day: no cover in the morning', !morning.length,
+    oz.options.map(x => x.label.split(' (')[0] + ': ' + x.o.covers.map(c => Engine.fmt(c.start) + '-' + Engine.fmt(c.end)).join(', ')).join('; '));
 }
 
 // ff-kk: cover options

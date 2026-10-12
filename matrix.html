@@ -1526,11 +1526,14 @@ var Engine = (function () {
       return sc;
     }
     var bestClearHours = Infinity;
-    var overlapsWin = function (c) { return windows.some(function (w) { return c[0] < w[1] && w[0] < c[1]; }); };
+    // BASELINE FIRST: cover may only fill what the no-cover baseline (same DM rules) leaves uncovered
+    // or in breach, so every candidate span lies inside one of its problem windows. The minimum
+    // shift length is applied afterwards as visible padding (see polishCover).
+    var insideWin = function (c) { return windows.some(function (w) { return w[0] <= c[0] && c[1] <= w[1]; }); };
     var singles = [];
     for (var i = 0; i < pts.length; i++) for (var j = i + 1; j < pts.length; j++) {
       var c = [pts[i], pts[j]];
-      if (c[1] - c[0] >= opts.minLen && overlapsWin(c)) singles.push(c);
+      if (insideWin(c)) singles.push(c);
     }
     var scored = [];
     for (var k = 0; k < singles.length && !timedOut; k++) {
@@ -1558,7 +1561,99 @@ var Engine = (function () {
       nextLevel.sort(function (x, y) { return (x.prob - y.prob) || (x.hours - y.hours); });
       level = nextLevel.slice(0, 6).map(function (x) { return x.covers; });
     }
-    return { all: all, base: base, timedOut: timedOut, evals: evals };
+    return { all: all, base: base, windows: windows, timedOut: timedOut, evals: evals };
+  }
+
+  /*
+   * PRUNE + PAD + WHY NEEDED for a chosen set of cover spans:
+   *  1. remove any shift, then trim each end slot by slot (binary search), keeping every change that
+   *     still leaves zero uncovered slots and zero hard-rule breaches; repeat until nothing changes;
+   *  2. pad shifts shorter than the minimum cover shift, at the end that overlaps other cover least
+   *     ("bought X h to cover Y h needed");
+   *  3. for each shift, list the slots it alone fills (re-run without it); a shift that fills nothing
+   *     is removed.
+   */
+  function polishCover(input, covers, opts, deadline) {
+    var base = run(Object.assign({}, input, { beamWidth: opts.beam }));
+    var slots0 = base.ctx.slots, cOpen = parseTime(input.centreOpen), cClose = parseTime(input.centreClose);
+    var bounds = slots0.map(function (s) { return s.start; }).concat([slots0[slots0.length - 1].end])
+      .filter(function (x) { return x >= cOpen && x <= cClose; });
+    var cache = {};
+    function clears(cv) {
+      var key = JSON.stringify(cv);
+      if (key in cache) return cache[key];
+      if (Date.now() > deadline) return false;      // out of time: keep what we have
+      return (cache[key] = problemScore(run(Object.assign({}, withCovers(input, cv), { beamWidth: opts.beam }))) === 0);
+    }
+    var cv = covers.map(function (c) { return c.slice(); }).sort(function (a, b) { return a[0] - b[0]; });
+    if (!clears(cv)) return { covers: cv, needed: cv.map(function (c) { return c.slice(); }), pruned: false, why: [] };
+    var changed = true;
+    while (changed && Date.now() < deadline) {
+      changed = false;
+      for (var i = 0; i < cv.length; i++) {                   // remove a whole shift
+        var without = cv.slice(0, i).concat(cv.slice(i + 1));
+        if (clears(without)) { cv = without; i--; changed = true; }
+      }
+      for (var k = 0; k < cv.length; k++) {
+        for (var side = 0; side < 2; side++) {                // trim the start, then the end
+          var idx = bounds.filter(function (b) { return b > cv[k][0] && b < cv[k][1]; });
+          if (side === 1) idx.reverse();
+          var lo = 0, hi = idx.length;                         // number of slots trimmed: binary search
+          while (lo < hi) {
+            var mid = Math.ceil((lo + hi) / 2), c2 = cv.map(function (c) { return c.slice(); });
+            c2[k][side] = idx[mid - 1];
+            if (clears(c2)) lo = mid; else hi = mid - 1;
+          }
+          if (lo > 0) { cv[k][side] = idx[lo - 1]; changed = true; }
+        }
+      }
+    }
+    var needed = cv.map(function (c) { return c.slice(); });
+    // pad to the minimum cover shift, at the end that clashes least with other cover shifts
+    var overlapWith = function (a, b, j) { return cv.reduce(function (m, c, q) { return q === j ? m : m + Math.max(0, Math.min(b, c[1]) - Math.max(a, c[0])); }, 0); };
+    var snapUp = function (x) { for (var q = 0; q < bounds.length; q++) if (bounds[q] >= x) return bounds[q]; return bounds[bounds.length - 1]; };
+    var snapDown = function (x) { var b0 = bounds[0]; bounds.forEach(function (y) { if (y <= x) b0 = y; }); return b0; };
+    cv.forEach(function (c, j) {
+      var short = opts.minLen - (c[1] - c[0]);
+      if (short <= 0) return;
+      var endPad = [c[1], snapUp(Math.min(cClose, c[1] + short))], startPad = [snapDown(Math.max(cOpen, c[0] - short)), c[0]];
+      var endFits = endPad[1] - endPad[0] >= short, startFits = startPad[1] - startPad[0] >= short;
+      var useEnd = endFits && (!startFits || overlapWith(endPad[0], endPad[1], j) <= overlapWith(startPad[0], startPad[1], j));
+      if (useEnd) c[1] = endPad[1]; else if (startFits) c[0] = startPad[0];
+      else { c[1] = snapUp(Math.min(cClose, c[1] + short)); c[0] = snapDown(Math.max(cOpen, c[1] - opts.minLen)); }
+    });
+    // why needed: what goes wrong without each shift (with the others kept)
+    var why = [], keep = [];
+    cv.forEach(function (c, j) {
+      var others = cv.filter(function (x, q) { return q !== j; });
+      var r = run(Object.assign({}, withCovers(input, others), { beamWidth: opts.beam }));
+      var txt = whyText(r, c);
+      if (txt) { keep.push(c); why.push(txt); }
+    });
+    if (keep.length < cv.length) { needed = needed.filter(function (n, j) { return keep.indexOf(cv[j]) >= 0; }); cv = keep; }
+    return { covers: cv, needed: needed, pruned: true, why: why };
+  }
+  // What breaks in result r (a run without one cover shift), described for that shift.
+  function whyText(r, c) {
+    var parts = [], slots = r.ctx.slots, byPos = {};
+    r.flags.uncoveredBySlot.forEach(function (m, t) { m.forEach(function (pos) { (byPos[pos] = byPos[pos] || []).push(t); }); });
+    Object.keys(byPos).sort().forEach(function (pos) {
+      groupRanges(byPos[pos]).forEach(function (g) { parts.push({ need: pos + ' ' + range(slots, g[0], g[1]), what: pos + ' is uncovered' }); });
+    });
+    r.ctx.people.forEach(function (p, i) {
+      var run0 = 0, st = -1;
+      r.labels[i].forEach(function (l, t) {
+        if (isPool(l)) { if (!run0) st = t; run0 += slots[t].len; }
+        if ((!isPool(l) || t === slots.length - 1) && run0 > p.maxRun) {
+          var e = isPool(l) ? t : t - 1;
+          parts.push({ need: 'relieving ' + p.id + ' (run ' + range(slots, st, e) + ')', what: p.id + ' runs ' + run0 + ' min' });
+        }
+        if (!isPool(l)) run0 = 0;
+      });
+    });
+    if (!parts.length) return '';
+    return 'needed for ' + parts.map(function (x) { return x.need; }).join(', ') + '; without it ' +
+      parts.map(function (x) { return x.what; }).filter(function (x, q, a) { return a.indexOf(x) === q; }).join(', ');
   }
   // Best candidate by a key (clearing ones first); null if nothing was scored.
   function pick(all, key) {
@@ -1629,22 +1724,39 @@ var Engine = (function () {
     var T = opts.timeLimit, timedOut = false;
     var inN = Object.assign({}, input, { emergencyDM: false }), inE = Object.assign({}, input, { emergencyDM: true });
     var inH = Object.assign({}, inE, { dmHeavy: true });
-    var sN = searchCover(inN, opts, t0 + T * 0.40);
-    var sE = searchCover(inE, opts, t0 + T * 0.65);
-    var sY = searchCover(inN, opts, t0 + T * 0.85, 'easy');
-    var sH = searchCover(inH, opts, t0 + T);
+    var sN = searchCover(inN, opts, t0 + T * 0.25);
+    var sE = searchCover(inE, opts, t0 + T * 0.40);
+    var sY = searchCover(inN, opts, t0 + T * 0.55, 'easy');
+    var sH = searchCover(inH, opts, t0 + T * 0.70);
+    // every option is pruned, padded and explained the same way (identical inputs share the work)
+    var memo = {};
+    var make = function (inX, picked) {
+      var covers = (picked && picked.covers || []).map(function (c) { return c.start != null ? [c.start, c.end] : c.slice(); });
+      var key = JSON.stringify([!!inX.emergencyDM, !!inX.dmHeavy, covers]);
+      if (memo[key]) return memo[key];
+      var pol = polishCover(inX, covers, opts, t0 + T);
+      var fin = finishCover(inX, { covers: pol.covers }, opts);
+      fin.why = pol.why;
+      fin.neededSpans = pol.needed;
+      fin.neededHours = pol.needed.reduce(function (h, c) { return h + (c[1] - c[0]); }, 0) / 60;
+      fin.hoursCheck = 'bought ' + fin.hours + ' h, needed ' + fin.neededHours + ' h' + (fin.hours > fin.neededHours
+        ? ' (the minimum cover shift of ' + opts.minLen + ' min adds ' + (fin.hours - fin.neededHours) + ' h: bought ' + fin.hours + ' h to cover ' + fin.neededHours + ' h needed)'
+        : ' (no minimum-shift padding)');
+      return (memo[key] = fin);
+    };
     [sN, sE, sY, sH].forEach(function (x) { if (x.timedOut) timedOut = true; });
     var byHours = function (x) { return [x.hours, x.covers.length, x.dm]; };
     var byPeople = function (x) { return [x.covers.length, x.hours, x.dm]; };
-    var normal = finishCover(inN, pick(sN.all, byHours) || { covers: [] }, opts);
+    var normal = make(inN, pick(sN.all, byHours));
     // emergency: own search, normal's shifts, or no cover at all under emergency rules - cheapest clearing one
     var eCands = sE.all.concat([{ covers: normal.covers.map(function (c) { return [c.start, c.end]; }), prob: normal.clears ? 0 : 1 }]);
     eCands.forEach(function (x) { if (x.hours == null) x.hours = x.covers.reduce(function (h, c) { return h + (c[1] - c[0]); }, 0) / 60; if (x.dm == null) x.dm = 0; });
-    var emergency = finishCover(inE, pick(eCands, byHours) || { covers: [] }, opts);
-    if (!emergency.clears || emergency.hours > normal.hours) emergency = finishCover(inE, { covers: normal.covers.map(function (c) { return [c.start, c.end]; }) }, opts);
-    var people = finishCover(inN, pick(sN.all.concat(sY.all), byPeople) || { covers: [] }, opts);
-    var easy = finishCover(inN, pick(sY.all, byPeople) || { covers: [] }, opts);
-    var heavy = finishCover(inH, pick(sH.all, byHours) || { covers: [] }, opts);
+    var emergency = make(inE, pick(eCands, byHours));
+    if (!emergency.clears || emergency.hours > normal.hours) emergency = make(inE, normal);   // never more hours than normal
+    var people = make(inN, pick(sN.all.concat(sY.all), byPeople));
+    var easy = make(inN, pick(sY.all, byPeople));
+    var heavy = make(inH, pick(sH.all, byHours));
+    if (heavy.clears && heavy.hours > normal.hours) { var h2 = make(inH, normal); if (h2.clears) heavy = h2; }
     var none = run(inE);
 
     var list = [
@@ -1696,7 +1808,7 @@ var Engine = (function () {
   }
 
   return {
-    run: run, runBoth: runBoth, shortage: shortage, coverOptions: coverOptions, withCovers: withCovers, STYLES: STYLES, build: build, solve: solve, label: label, analyse: analyse, refresh: refresh, nobodyOffAt: nobodyOffAt,
+    run: run, runBoth: runBoth, shortage: shortage, coverOptions: coverOptions, withCovers: withCovers, problemWindows: problemWindows, STYLES: STYLES, build: build, solve: solve, label: label, analyse: analyse, refresh: refresh, nobodyOffAt: nobodyOffAt,
     setShift: setShift, renamePerson: renamePerson, setFlags: setFlags, addPerson: addPerson, removePerson: removePerson,
     textMatrix: textMatrix, parseTime: parseTime, fmt: fmt, isPool: isPool, W: W
   };
@@ -1967,6 +2079,9 @@ if (typeof module !== 'undefined') module.exports = Engine;
           '<td>' + c.hours + '</td><td>' + c.people + '</td><td>' + c.dmTotal + ' min / ' + c.dmLongest + ' min</td><td>' + c.lgLongest + ' min</td>' +
           '<td>' + esc(x.tradeoff) + (c.capReached ? ' <span class="bad">cap reached, try raising it</span>' : '') + '</td>' +
           '<td><button class="secondary applyCover" data-opt="' + i + '"' + (c.covers.length ? '' : ' disabled') + '>Apply</button></td></tr>';
+        h += '<tr><td></td><td colspan="7" class="hint">' + c.covers.map(function (cv, k) {
+          return 'COVER ' + (k + 1) + ' ' + fmt(cv.start) + '-' + fmt(cv.end) + ': ' + esc(c.why[k] || '');
+        }).join('<br>') + (c.covers.length ? '<br>' : '') + 'Hours check: ' + esc(c.hoursCheck || '') + '</td></tr>';
       });
       h += '</table>';
       if (o.merged.length) h += '<div class="hint">Merged or dropped: ' + esc(o.merged.join('; ')) + '</div>';
