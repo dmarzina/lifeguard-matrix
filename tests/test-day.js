@@ -41,10 +41,25 @@ const input4 = { dayType: 'tuesday', centreOpen: '05:00', centreClose: '22:30', 
   tpWindows: '7:30-9:30, 10:30-13:00, 14:30-15:00', woSessions: '',
   staffText: 'DM, 05:00, 22:30\nL1, 05:00, 14:00\nL2, 08:00, 13:30\nL3, 14:00, 22:30\nL4, 14:00, 17:30\nL5, 16:00, 21:00' };
 const both4 = Engine.runBoth(input4);
-['smooth', 'lean'].forEach((st, k) => {
+if (SHOW_ALL) ['smooth', 'lean'].forEach(st => {
   const r = both4[st];
-  console.log((SHOW_ALL || k ? '\n' : '') + 'TEST 4 (Tuesday): ' + r.style);
+  console.log('\nTEST 4 (Tuesday): ' + r.style);
   console.log(Engine.textMatrix(r.ctx, r.labels, r.flags));
+});
+
+// TEST 5 (batch 6): understaffed weekday -> shortage and cover options
+const input5 = { dayType: 'wednesday', centreOpen: '05:00', centreClose: '22:30', mpWindows: '05:15-21:30', tpWindows: '12:00-21:30',
+  woSessions: '', staffText: 'DM, 06:00, 20:30\nL1, 05:00, 14:00\nL2, 14:00, 22:30' };
+const cov = Engine.coverOptions(input5, { minLen: 120, maxCovers: 3, timeLimit: 2000 });
+const shiftsOf = x => x.covers.map((c, i) => 'COVER ' + (i + 1) + ' ' + Engine.fmt(c.start) + '-' + Engine.fmt(c.end)).join(', ');
+console.log((SHOW_ALL ? '\n' : '') + 'TEST 5 (understaffed weekday)\nShortage:');
+cov.shortage.items.forEach(x => console.log('  ' + x));
+const applied = {};
+[['A', false], ['B', true]].forEach(([k, em]) => {
+  const x = cov[k];
+  console.log(`\nOption ${k} (${em ? 'emergency' : 'normal'} DM rules): ${shiftsOf(x)}; extra hours ${x.hours}; DM slots ${x.dmSlots}; clears all: ${x.clears}`);
+  applied[k] = Engine.run(Engine.withCovers(Object.assign({}, input5, { emergencyDM: em }), x.covers.map(c => [c.start, c.end])));
+  console.log(Engine.textMatrix(applied[k].ctx, applied[k].labels, applied[k].flags));
 });
 
 // ---------- helpers ----------
@@ -366,6 +381,34 @@ const xEngine = wkCloser.length === 2 && wkCloser.every(p => wk.labels[wk.ctx.pe
   global.eeText = styles.map(r => r.style.split(' ')[0] + ': ' + r.flags.summary.text).join(' | ');
 }
 
+// ff-kk: cover options
+{
+  const dmRuns = r => {   // DM runs (minutes) and the off minutes before each next run
+    const out = []; r.ctx.people.forEach((p, i) => { if (!p.dm) return;
+      let run = 0, off = -1;
+      r.labels[i].forEach((l, t) => {
+        if (isPool(l)) { if (!run) out.push({ offBefore: off }); run += r.ctx.slots[t].len; out[out.length - 1].len = run; off = -1; }
+        else { if (run || off >= 0) off = (off < 0 ? 0 : off) + r.ctx.slots[t].len; run = 0; }
+      });
+    }); return out; };
+  const clean = r => !r.flags.uncovered.length && !r.flags.breaches.length;
+  check('ff. applying either option: zero uncovered, zero 90-minute breaches', clean(applied.A) && clean(applied.B),
+    `A: ${applied.A.flags.uncovered.length} uncovered / ${applied.A.flags.breaches.length} breaches; B: ${applied.B.flags.uncovered.length} / ${applied.B.flags.breaches.length}`);
+  const sumH = x => x.covers.reduce((h, c) => h + (c.end - c.start), 0) / 60;
+  check('gg. extra hours shown = sum of cover shift lengths', cov.A.hours === sumH(cov.A) && cov.B.hours === sumH(cov.B), `A ${cov.A.hours} h, B ${cov.B.hours} h`);
+  check('hh. Option B uses no more extra hours than Option A', cov.B.hours <= cov.A.hours, `A ${cov.A.hours} h, B ${cov.B.hours} h`);
+  const runsB = dmRuns(applied.B);
+  check('ii. Option B: DM runs <= 120 min, >= 30 min off before each next run', runsB.every(x => x.len <= 120 && (x.offBefore < 0 || x.offBefore >= 30)),
+    `DM runs: ${runsB.map(x => x.len).join(', ') || 'none'}`);
+  // jj: emergency mode off: no DM run longer than 90 (base day, Option A, and every earlier test day)
+  const runsOff = [cov.A.result, applied.A, res, res2, res3, both4.smooth, both4.lean].map(dmRuns).flat();
+  check('jj. emergency off: no DM run over 90 min', runsOff.every(x => x.len <= 90), `longest DM run ${Math.max(...runsOff.map(x => x.len))} min`);
+  // kk (engine part): Tuesday test has no shortage and the matrix is unchanged by the cover step
+  const cov4 = Engine.coverOptions(input4, {});
+  global.kkEngine = !cov4.needed && JSON.stringify(Engine.run(input4).labels) === JSON.stringify(both4.smooth.labels);
+  global.kkTime = cov.ms;
+}
+
 (async () => {
   // s, t: browser checks (headless Chromium via Playwright, if available)
   let pw = null;
@@ -375,6 +418,7 @@ const xEngine = wkCloser.length === 2 && wkCloser.every(p => wk.labels[wk.ctx.pe
     check('t. no network requests or external resources', false, 'SKIPPED: playwright not installed');
     check('x. weekday closer EOST; presets save/restore without staff', false, 'SKIPPED: playwright not installed');
     check('ee. each tab\'s summary line matches its matrix', false, 'SKIPPED: playwright not installed');
+    check('kk. no shortage: Cover needed says nothing needed', false, 'SKIPPED: playwright not installed');
   } else {
     const browser = await pw.chromium.launch();
     const page = await browser.newPage();
@@ -424,6 +468,12 @@ const xEngine = wkCloser.length === 2 && wkCloser.every(p => wk.labels[wk.ctx.pe
       tabCheck.push(shown.summary === expected && new RegExp('DM slots ' + shown.dm + ' ').test(shown.summary));
     }
     check('ee. each tab\'s summary line matches its matrix', global.eeEngine && tabCheck.every(Boolean), global.eeText);
+    await page.click('#tabs .tab[data-style="smooth"]');
+    const panel = await page.textContent('#coverPanel');
+    const cellsShown = await page.$$eval('td.cell[data-p]', tds => tds.map(td => td.textContent).join('|'));
+    const cellsExpected = both4.smooth.labels.map((row, i) => row.map((l, t) => l && !both4.smooth.ctx.people[i].present[t] ? l + '+' : (l || ''))).flat().join('|');
+    check('kk. no shortage (Tuesday): Cover needed says nothing needed, matrix unchanged', global.kkEngine && /Nothing needed/.test(panel) && cellsShown === cellsExpected,
+      `panel: "${panel.replace(/\s+/g, ' ').trim()}"; cover search on test 5 took ${global.kkTime} ms`);
 
     // s: load the example day, then print
     await page.click('#loadExample');
