@@ -1,6 +1,8 @@
 # lifeguard-matrix
 Built to replace a manual process of producing a leisure centre's daily lifeguard cover matrix, which took about 20 minutes. It checks staffing against pool sessions, flags understaffed times and calculates the minimum extra cover hours needed. Built with Claude Code after asking my manager what would help.
 
+![Lifeguard matrix example](screenshot.png)
+
 **Lifeguard Matrix Builder**: `matrix.html` is a single self-contained file. Double-click it to open in a browser. It makes no network calls and stores nothing.
 
 The page opens on today's day with that day's preset times and an empty staff box. Enter the staff (and any changes to pool times, parties or Women's Only sessions), then press **Build matrix**. **Load example day** loads the test day.
