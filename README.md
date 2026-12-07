@@ -1,6 +1,7 @@
 # lifeguard-matrix
 Built to replace a manual process of producing a leisure centre's daily lifeguard cover matrix, which took about 20 minutes. It checks staffing against pool sessions, flags understaffed times and calculates the minimum extra cover hours needed. Built with Claude Code after asking my manager what would help.
 
+**Try it:** [open the live tool](https://dmarzina.github.io/lifeguard-matrix/matrix.html)
 <img width="1920" height="979" alt="screenshot" src="https://github.com/user-attachments/assets/471734a8-6bf1-4791-9662-796e0bc7f847" />
 
 
