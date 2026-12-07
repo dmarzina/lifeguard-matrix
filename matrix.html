@@ -1,0 +1,2247 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lifeguard Matrix Builder</title>
+<style>
+  :root {
+    --hdr: #7b0000;
+    --m: #9bc2e6;     /* M positions: blue */
+    --t: #a9d08e;     /* T1: green */
+    --brk: #ffff00;   /* break: yellow */
+    --task: #ff6b6b;  /* ISU / ISD: red */
+    --eost: #f8a35a;  /* EOST: orange */
+    --room: #b7c9a8;  /* R4/5, R6: grey-green */
+    --absent: #d9d9d9;
+    --unc: #e00000;
+  }
+  * { box-sizing: border-box; }
+  body { font-family: Arial, Helvetica, sans-serif; font-size: 13px; margin: 0; background: #f4f4f4; color: #111; }
+  h1 { font-size: 18px; margin: 0 0 8px; }
+  h2 { font-size: 14px; margin: 14px 0 6px; }
+  #inputs { background: #fff; border-bottom: 1px solid #ccc; padding: 12px 16px; }
+  .grid { display: flex; flex-wrap: wrap; gap: 14px 22px; align-items: flex-start; }
+  fieldset { border: 1px solid #ccc; border-radius: 4px; padding: 8px 10px; margin: 0; }
+  legend { font-weight: bold; padding: 0 4px; }
+  label { display: block; margin: 3px 0; }
+  input[type=text], input[type=number], select { font: inherit; padding: 3px 5px; border: 1px solid #aaa; border-radius: 3px; }
+  input.time { width: 64px; }
+  input.wide { width: 220px; }
+  input.num { width: 56px; }
+  textarea { font-family: Consolas, monospace; font-size: 12px; width: 260px; height: 150px; }
+  .hint { color: #666; font-size: 11px; }
+  button { font: inherit; padding: 5px 12px; border: 1px solid #7b0000; background: #7b0000; color: #fff; border-radius: 3px; cursor: pointer; }
+  button.secondary { background: #fff; color: #7b0000; }
+  fieldset[disabled] { opacity: .5; }
+  #output { padding: 12px 16px; }
+  .toolbar { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; flex-wrap: wrap; }
+  #status { color: #555; font-size: 12px; }
+  .key { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-bottom: 8px; font-size: 12px; }
+  .key span.sw { display: inline-block; min-width: 38px; padding: 1px 4px; text-align: center; border: 1px solid #999; margin-right: 4px; }
+  .tablewrap { overflow-x: auto; background: #fff; border: 1px solid #ccc; }
+  table.matrix { border-collapse: collapse; font-size: 11px; }
+  table.matrix th, table.matrix td { border: 1px solid #888; padding: 2px 2px; text-align: center; white-space: nowrap; }
+  table.matrix thead th { background: var(--hdr); color: #fff; font-weight: bold; }
+  table.matrix td.name { text-align: left; font-weight: bold; padding: 2px 6px; background: #fff; }
+  table.matrix td.shift { text-align: left; padding: 2px 6px; background: #fff; font-size: 10px; }
+  table.matrix td.cell { min-width: 34px; height: 20px; cursor: pointer; }
+  table.matrix td.cell:hover { outline: 2px solid #333; outline-offset: -2px; }
+  td.edited { box-shadow: inset 0 0 0 2px #7b0000; }
+  .c-m { background: var(--m); }
+  .c-t { background: var(--t); }
+  .c-brk { background: var(--brk); }
+  .c-task { background: var(--task); }
+  .c-eost { background: var(--eost); }
+  .c-room { background: var(--room); }
+  .c-absent { background: var(--absent); }
+  td.extra { box-shadow: inset 0 0 0 2px #555; }
+  td.extra sup, .xmark { color: #7b0000; font-weight: bold; font-size: 9px; }
+  table.matrix input.nm, table.matrix input.sh { font: inherit; border: 1px solid transparent; background: transparent; padding: 0 2px; }
+  table.matrix input.nm { width: 44px; font-weight: bold; }
+  table.matrix input.sh { width: 82px; }
+  table.matrix input.nm:hover, table.matrix input.sh:hover, table.matrix input:focus { border-color: #aaa; background: #fff; }
+  table.matrix .tag { font-size: 10px; color: #555; }
+  table.matrix label.tg { display: inline; font-size: 10px; font-weight: normal; margin: 0 0 0 3px; white-space: nowrap; }
+  table.matrix label.tg input { margin: 0 1px 0 0; vertical-align: middle; }
+  table.matrix button.del { padding: 0 4px; font-size: 10px; line-height: 14px; margin-left: 2px; }
+  #addRow { margin-top: 6px; }
+  .presetBtns button { display: block; margin-top: 4px; font-size: 11px; padding: 3px 8px; }
+  .tabs { display: flex; gap: 2px; margin-bottom: 0; }
+  .tabs .tab { background: #eee; color: #333; border: 1px solid #bbb; border-bottom: none; border-radius: 4px 4px 0 0; }
+  .tabs .tab.active { background: #7b0000; color: #fff; border-color: #7b0000; }
+  .summary { border-top: 3px solid #7b0000; padding: 4px 0 8px; font-size: 12px; color: #333; }
+  #coverPanel { background: #fff; border: 1px solid #ccc; padding: 8px 12px; margin-top: 12px; }
+  #coverPanel:empty { display: none; }
+  #coverPanel h2 { margin-top: 0; }
+  #coverPanel table.opts { border-collapse: collapse; font-size: 12px; margin: 6px 0; }
+  #coverPanel table.opts th, #coverPanel table.opts td { border: 1px solid #ccc; padding: 3px 6px; text-align: left; vertical-align: top; }
+  #coverPanel .bad { color: var(--unc); font-weight: bold; }
+  #coverPanel .ok { color: #2a7a2a; }
+  #printTitle { display: none; font-size: 16px; font-weight: bold; margin: 0 0 6px; }
+  .c-blank { background: #fff; }
+  tr.unc td.cell { cursor: default; }
+  .c-unc { background: var(--unc); color: #fff; font-weight: bold; }
+  #flags { background: #fff; border: 1px solid #ccc; padding: 8px 12px; margin-top: 12px; }
+  #flags h3 { font-size: 13px; margin: 8px 0 3px; }
+  #flags ul { margin: 0; padding-left: 20px; }
+  #flags .bad { color: var(--unc); font-weight: bold; }
+  #flags .ok { color: #2a7a2a; }
+  #flags table { border-collapse: collapse; font-size: 12px; }
+  #flags table td, #flags table th { border: 1px solid #ccc; padding: 2px 8px; text-align: left; }
+  #editor { position: absolute; z-index: 10; display: none; }
+  .errors { color: var(--unc); font-weight: bold; }
+  @page { size: landscape; margin: 6mm; }
+  @media print {
+    .no-print { display: none !important; }
+    body { background: #fff; }
+    #output { padding: 0; }
+    .tablewrap { overflow: visible; border: none; }
+    #flags { display: none !important; }          /* print = title line, key and matrix only */
+    #printTitle { display: block !important; }
+    td.edited { box-shadow: none; }
+    * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  }
+</style>
+</head>
+<body>
+
+<div id="inputs" class="no-print">
+  <h1>Lifeguard Matrix Builder</h1>
+  <div class="grid">
+    <fieldset>
+      <legend>Day</legend>
+      <label>Preset
+        <select id="dayType">
+          <option value="monday">Monday</option>
+          <option value="tuesday">Tuesday</option>
+          <option value="wednesday">Wednesday</option>
+          <option value="thursday">Thursday</option>
+          <option value="friday">Friday</option>
+          <option value="saturday">Saturday</option>
+          <option value="sunday">Sunday</option>
+        </select>
+      </label>
+      <div class="hint">Choosing a day prefills the times below.<br>Sunday pool open time is uncertain: check it.</div>
+      <div class="presetBtns">
+        <button id="saveDefaults" class="secondary" type="button">Save these times as the default for this day</button>
+        <button id="resetDefaults" class="secondary" type="button">Reset to built-in defaults</button>
+      </div>
+      <label>Centre <input id="centreOpen" class="time" type="text"> to <input id="centreClose" class="time" type="text"></label>
+      <label>Main Pool windows<br><input id="mpWindows" class="wide" type="text" placeholder="e.g. 06:30-13:00, 17:30-19:30"></label>
+      <label>Teaching Pool windows<br><input id="tpWindows" class="wide" type="text" placeholder="e.g. 08:15-18:00, 19:00-20:00"></label>
+      <label>Women's Only sessions (TP)<br><input id="woSessions" class="wide" type="text" placeholder="e.g. 18:00-19:00"></label>
+      <div id="woHint" class="errors" style="font-size:11px"></div>
+    </fieldset>
+
+    <fieldset id="partyBox">
+      <legend>Parties (Sat/Sun)</legend>
+      <label>Party start times<br><input id="parties" class="wide" type="text" placeholder="e.g. 14:00, 15:00, 16:00"></label>
+      <label>Party length <input id="partyLen" class="num" type="number" min="10" step="5"> min</label>
+      <label>MP closes for setup at <input id="mpPartyClose" class="time" type="text"></label>
+      <label>MP reopens after setdown at <input id="mpReopen" class="time" type="text"></label>
+      <label>M positions during parties <input id="partyM" class="num" type="number" min="1" max="6"></label>
+      <div class="hint">Setup = MP close to first party start (ISU).<br>Setdown = last party end to MP reopen (ISD).</div>
+    </fieldset>
+
+    <fieldset>
+      <legend>Staff</legend>
+      <textarea id="staffText" spellcheck="false"></textarea>
+      <div class="hint">One per line: INITIALS, start, end<br>Add DM for a duty manager, (WO) after the initials for a female lifeguard.<br>Tab, comma or space separated (paste from Excel).</div>
+    </fieldset>
+
+    <fieldset>
+      <legend>Settings</legend>
+      <label><input id="leaversInto20" type="checkbox"> Let leavers rotate into the next 20-min slot</label>
+      <label><input id="emergencyDM" type="checkbox"> Emergency mode (DM may do 2-hour runs)</label>
+      <label>Cover shift minimum <input id="coverMin" class="num" type="number" min="30" step="30" value="120"> min</label>
+      <label>Max cover shifts <input id="coverMax" class="num" type="number" min="1" max="5" value="3"></label>
+      <div style="margin-top:10px"><button id="buildBtn">Build matrix</button></div>
+      <div style="margin-top:8px"><button id="loadExample" class="secondary" type="button">Load example day</button></div>
+      <div id="inputErrors" class="errors"></div>
+    </fieldset>
+  </div>
+</div>
+
+<div id="output">
+  <div class="toolbar no-print">
+    <button id="copyBtn" class="secondary">Copy matrix</button>
+    <button id="printBtn" class="secondary">Print</button>
+    <span id="status"></span>
+  </div>
+  <div id="tabs" class="tabs no-print">
+    <button type="button" data-style="smooth" class="tab active">Smooth (DM helps)</button>
+    <button type="button" data-style="lean" class="tab">Lean (DM off)</button>
+  </div>
+  <div id="summary" class="summary no-print"></div>
+  <div id="printTitle"></div>
+  <div class="key" id="key"></div>
+  <div class="tablewrap" id="tableWrap"></div>
+  <button id="addRow" class="secondary no-print">+ Add staff row</button>
+  <div id="coverPanel" class="no-print"></div>
+  <div id="flags"></div>
+</div>
+
+<select id="editor" class="no-print" size="1"></select>
+
+<script>
+/* ===== ENGINE START ===== */
+/*
+ * Scheduling engine. No DOM access in here, so the same code runs in the browser
+ * and in node (tests/test-day.js extracts this block and runs the TEST DAY).
+ *
+ * Overview
+ *   1. build(input)   parse inputs, build the time grid and, per slot, the list of
+ *                     required positions (requirements are fixed before any assignment).
+ *   2. solve(ctx)     plans the WHOLE day, never slot-by-slot greedy:
+ *                     a) planAhead: exact dynamic programming over a simplified day gives, for
+ *                        every reachable situation, the minimum unavoidable hard-rule cost
+ *                        (DM use, breaches, runs over 60, ...) for the rest of the day;
+ *                     b) beam search over slots: every partial rota is scored on all rules and
+ *                        preferences, with M1, M2, M3 and T1 as distinct positions; rotas in the
+ *                        same situation are merged (cheapest kept), and the best BEAM_WIDTH,
+ *                        ranked by cost so far + (a), go forward.
+ *                     So a rota that would leave nobody rested for a tight period later
+ *                     (e.g. 16:00 on the test day) loses as soon as it makes that choice.
+ *   3. label(ctx)     turn roles into the matrix labels (M1/M2/M3, T1, break, ISU, ...).
+ *   4. analyse(ctx)   compute the flags box from the labels (so manual edits are re-checked).
+ *   Editing helpers (setShift, addPerson, removePerson) change staff without re-solving.
+ */
+var Engine = (function () {
+  'use strict';
+
+  /* ---------------- Rule constants (adjust here) ---------------- */
+  var MAX_POOLSIDE = 90;   // Hard rule 2: max continuous poolside minutes. Exactly 90 is allowed.
+  var DM_EMERGENCY_MAX = 120;   // Emergency mode: a DM may be poolside up to 120 min continuously (either pool),
+                                // then needs one slot off (30 min, or 20 in the party window) like anyone else.
+  var PREF_RUN = 60;       // Preferred max continuous poolside minutes (outside the party window).
+  var POOL_RUN = 60;       // Preferred max continuous minutes on the SAME pool (M1/M2/M3 count as one pool).
+  var TASK_LEN = 60;       // ISU / ISD last 60 minutes from the start of the setup / setdown gap.
+  var BREAK_OVER = 300;    // Hard rule 6: shifts strictly longer than 5 h get one 30-min break.
+  var BREAK_EDGE = 90;     // "middle of the shift": no break in the first or last 90 min of a shift.
+  var LEAVER_WINDOW = 60;  // Pref 5: someone is "finishing" during their final 60 minutes.
+  var PARTY_RUN = 60;      // Party window: going on after 60+ continuous minutes = 4th 20-min slot in a row.
+  var BEAM_WIDTH = 60;     // How many partial rotas the search keeps per slot.
+  var PLAN_CAP = 20000;    // Safety cap on situations per slot in the plan-ahead pass.
+  var PERMS_KEPT = 3;      // Position layouts (who is M1/M2/M3/T1) scored in full per choice of who is on.
+
+  /*
+   * Costs. The search minimises the total. Hard rules have huge costs so they are only
+   * broken when nothing else is possible (and are then flagged). Order of the big ones:
+   *   uncovered > 90-min breach > pool swap > W/O miss
+   *   > same pool over 60 min (a) > nobody off (b) > run over 60 > DM slot > missing break
+   *   > same position twice > missing EOST (closers only)
+   * A DM slot is cheap enough that a DM takes 1-3 slots rather than allow (a) a lifeguard on the
+   * same pool for more than 60 minutes (this also covers a T1 holder stuck on T1), or (b) a slot
+   * where nobody is off; but dearer than every preference below it, so with enough lifeguards
+   * the DM stays completely off.
+   * Everything below 1000 is a soft preference, in rough priority order.
+   */
+  var W = {
+    PLAN_MARGIN: 9e5,      // (search setting, see planAhead)
+    PRUNE_GAP: 5e4,        // (search setting) choices this far behind the best in a slot are not scored
+    UNCOVERED: 1e7,        // Rule 1: a required position with nobody on shift to fill it
+    BREACH: 1e6,           // Rule 2: a slot that takes someone past 90 continuous minutes
+    HANDOVER: 1e6,         // Rule 3: only used if every option breaks the handover rule
+    SWAP: 5e5,             // Pool swap covered by an idle DM: last resort, but before anyone passes 90
+    NO_ROTATE: 2e4,        // Nobody off: an M holder who stays put instead of rotating M1 -> M2 -> M3 -> M1
+    DM_IDLE: 4e5,          // Near-hard: DM on a position while a lifeguard is idle and rested (flagged)
+    START_IDLE: 3e5,       // Near-hard: lifeguard off for both of their first two counting slots (flagged)
+    END_IDLE: 3e5,         // Near-hard: lifeguard off for more than one slot before their last cell (flagged)
+    END_LAST: 2e5,         // Near-hard: a non-closer's last cell is not a position (flagged)
+    WO_MISS: 3e5,          // Rule 5: T1 during a W/O session is not a (WO) lifeguard
+    SAME_POOL: 1e5,        // (a) per slot on the same pool after 60 continuous minutes on it (> 3 DM slots)
+    NOBODY_OFF: 7e4,       // (b) per slot where every lifeguard on shift is on a position, from the second such
+                           //     slot in a row (> 3 DM slots). One shared handover slot is fine, so among equally
+                           //     smooth rotas the one with the fewest DM slots wins.
+    OVER60: 5e4,           // Any run past 60 min outside the party window (between 2 and 3 DM slots)
+    DM_PER_30: 2e4,        // Rule 4: DM poolside (per 30 min): small, always below SAME_POOL and NOBODY_OFF
+    BREAK_MISSING: 1.5e4,  // Rule 6: a >5 h shift ends without its break (never worth a DM slot)
+    BREAK_LOST: 1.5e4,     // Rule 6: a split party break (2 x 20 min) started but not finished
+    SAME_POS: 5000,        // Positions rotate: same position in two consecutive slots
+    SAME_POS3: 10000,      //   ... and extra for a third slot in the same position
+    EOST_MISSING: 3000,    // EOST in a closer's last cell is a preference (never worth a DM slot)
+    PARTY_FOURTH_ON: 1000, // Party window: a 4th 20-min slot in a row (80 min) only when needed
+    BREAK_IN_PARTY: 300,   // Rule 6: breaks avoid the party window if possible
+    BREAK_FROM_MIDDLE: 4,  // Rule 6: per 30 min the break is away from the shift midpoint
+    // Pref 1: rotation order. Outside parties M1 -> T1 -> off; in the party window
+    // M1 -> M2 -> M3 -> T1 -> off. Small costs for leaving the order.
+    OFF_TO_LATER: 6,       // coming on at a later position than the first in the order
+    OFF_EARLY: 6,          // going off before reaching the last position in the order
+    T_TO_M: 4,             // T1 -> M1 outside the party window (allowed, but M1 -> T1 is the norm)
+    CIRCLE_SKIP: 10,       // party window: moving to a position that is not the next one
+    T1_TIRED: 30,          // nobody-off slot: per 30 min of current run for whoever takes T1 (prefer the freshest)
+    // Pref 2: spread poolside time evenly
+    RUN: 5,                // per 30 min already done in the current continuous run
+    CUM: 8,                // scaled by the share of the shift already spent poolside
+    // Pref 4: triples (MP,TP,MP or TP,MP,TP back to back)
+    TRIPLE_FIRST: 10, TRIPLE_REPEAT: 40,
+    // Pref 5: a leaver is off while someone staying on is poolside
+    LEAVER: 6,
+    // Pref 6: in the party window, off time in pairs of 20-min slots
+    PARTY_SINGLE_OFF: 10,
+    // Pref 7: shifts usually start on a rotation
+    START_OFF: 3
+  };
+
+  /*
+   * TWO STYLES. The scheduler runs once per style; each style overrides some of the weights above.
+   * Both keep every hard rule and the near-hard rules (DM_IDLE, START_IDLE, END_IDLE, END_LAST).
+   *  - smooth: DM slots are cheap and may run up to 3 in a row; triples (MP-TP-MP / TP-MP-TP) and
+   *            same-position doubles are heavily penalised; runs of 60 minutes or less strongly preferred.
+   *            One lifeguard + DM on one pool alternate every slot.
+   *  - lean:   DM slots are expensive: used only to avoid an uncovered pool or a run over 90 minutes.
+   *            Triples and doubles are allowed (tiny costs).
+   */
+  var STYLES = {
+    smooth: {
+      label: 'Smooth (DM helps)', soloAlternate: true,
+      w: { DM_PER_30: 2e4, DM_RUN4: 2e5, DM_REPEAT: 50, TRIPLE_FIRST: 3e4, TRIPLE_REPEAT: 6e4, SAME_POS: 3e4, SAME_POS3: 3e4, OVER60: 5e4 }
+    },
+    lean: {
+      label: 'Lean (DM off)', soloAlternate: false,
+      w: { DM_PER_30: 5e5, DM_RUN4: 0, TRIPLE_FIRST: 10, TRIPLE_REPEAT: 20, SAME_POS: 50, SAME_POS3: 100, OVER60: 5e4 }
+    }
+  };
+  var BASE_W = JSON.parse(JSON.stringify(W));
+  BASE_W.DM_RUN4 = 0;   // DM_RUN4: a DM's 4th slot in a row (smooth only)
+  BASE_W.DM_REPEAT = 0; // DM_REPEAT: small cost for a DM slot straight after another (smooth: only when needed)
+  function applyStyle(name) {
+    var st = STYLES[name] || STYLES.smooth;
+    Object.keys(BASE_W).forEach(function (k) { W[k] = BASE_W[k]; });
+    Object.keys(st.w).forEach(function (k) { W[k] = st.w[k]; });
+    return st;
+  }
+
+  // Role codes used inside the search. 1..6 = M1..M6, 7 = T1.
+  var X = 0, T1 = 7, O = 8, B = 9, E = 10;   // absent, T1, off, break, EOST
+  function isOn(r) { return r >= 1 && r <= 7; }
+  function isM(r) { return r >= 1 && r <= 6; }
+  function poolOfRole(r) { return isM(r) ? 1 : (r === T1 ? 2 : 0); }
+  function roleName(r) { return isM(r) ? 'M' + r : (r === T1 ? 'T1' : ''); }
+
+  /* ---------------- Parsing ---------------- */
+
+  // Accepts 6, 06, 6:00, 06:00, 0600, 6.00, 06:00:00, 6:00 pm
+  function parseTime(s) {
+    if (s == null) return null;
+    s = String(s).trim().toLowerCase();
+    if (!s) return null;
+    var m = s.match(/^(\d{1,2})(?:[:.h]?(\d{2}))?(?::\d{2})?\s*(am|pm)?$/);
+    if (!m) return null;
+    var h = +m[1], mi = m[2] ? +m[2] : 0;
+    if (m[3] === 'pm' && h < 12) h += 12;
+    if (m[3] === 'am' && h === 12) h = 0;
+    if (h > 24 || mi > 59 || (h === 24 && mi > 0)) return null;
+    return h * 60 + mi;
+  }
+  function fmt(min) {
+    var h = Math.floor(min / 60), m = min % 60;
+    return (h < 10 ? '0' : '') + h + ':' + (m < 10 ? '0' : '') + m;
+  }
+  // "08:15-18:00, 19:00-20:00" -> [[495,1080],[1140,1200]]
+  function parseWindows(text, what, errors) {
+    var out = [];
+    String(text || '').split(/[,;\n]+/).forEach(function (part) {
+      part = part.trim();
+      if (!part) return;
+      var bits = part.split(/\s*(?:-|–|to)\s*/i);
+      var a = parseTime(bits[0]), b = parseTime(bits[1]);
+      if (bits.length !== 2 || a == null || b == null || b <= a) errors.push(what + ' "' + part + '" is not a valid start-end window');
+      else out.push([a, b]);
+    });
+    return out.sort(function (x, y) { return x[0] - y[0]; });
+  }
+  function parseTimeList(text, what, errors) {
+    var out = [];
+    String(text || '').split(/[,;\s]+/).forEach(function (part) {
+      if (!part) return;
+      var v = parseTime(part);
+      if (v == null) errors.push(what + ' "' + part + '" is not a time');
+      else out.push(v);
+    });
+    return out.sort(function (a, b) { return a - b; });
+  }
+  // Staff lines: "INITIALS, start, end" plus optional DM and (WO) markers.
+  function parseStaff(text, errors) {
+    var staff = [], seen = {};
+    String(text || '').split(/\r?\n/).forEach(function (raw, i) {
+      var line = raw.trim();
+      if (!line) return;
+      var wo = false;
+      line = line.replace(/\(\s*w\/?o\s*\)/ig, function () { wo = true; return ' '; });
+      line = line.replace(/(\d)\s*[-–]\s*(\d)/g, '$1 $2');      // "06:00-16:00" -> two times
+      var tokens = line.split(/[\t,;\s]+/).filter(Boolean);
+      var times = [], names = [], timeIdx = [];
+      tokens.forEach(function (tk, k) { var v = /\d/.test(tk) ? parseTime(tk) : null; if (v != null) timeIdx.push(k); });
+      var keep = timeIdx.slice(-2);   // the last two times are start and end; earlier ones are part of the name
+      tokens.forEach(function (tk, k) { if (keep.indexOf(k) >= 0) times.push(parseTime(tk)); else names.push(tk); });
+      var dm = false;
+      var dmIdx = names.findIndex(function (n) { return n.toUpperCase() === 'DM'; });
+      if (dmIdx >= 0) { dm = true; if (names.length > 1) names.splice(dmIdx, 1); }
+      var id = names.join(' ').toUpperCase();
+      if (!id || times.length !== 2 || times[1] <= times[0]) {
+        errors.push('Staff line ' + (i + 1) + ' "' + raw.trim() + '" needs INITIALS, start, end');
+        return;
+      }
+      if (seen[id]) errors.push('Staff "' + id + '" appears twice');
+      seen[id] = true;
+      staff.push({ id: id, dm: dm, wo: wo, start: times[0], end: times[1] });
+    });
+    return staff;
+  }
+
+  /* ---------------- Grid and requirements ---------------- */
+
+  function overlaps(a, b, c, d) { return a < d && c < b; }
+
+  // Slots are 30 min, aligned to :00/:30, except inside the party window
+  // (first party start to last party end) where they are 20 min from the first party start.
+  function buildSlots(start, end, P0, P1) {
+    var slots = [], t = start;
+    while (t < end) {
+      var s, party = false;
+      if (P0 != null && t >= P0 && t < P1) { s = Math.min(t + 20, P1); party = true; }
+      else {
+        s = Math.floor(t / 30) * 30 + 30;
+        if (P0 != null && t < P0 && s > P0) s = P0;   // shorten the slot before an off-grid party start
+      }
+      if (s > end) s = end;
+      slots.push({ start: t, end: s, len: s - t, party: party });
+      t = s;
+    }
+    return slots;
+  }
+
+
+  // Remove [a, b) from a list of windows.
+  function subtractWindow(wins, a, b) {
+    var out = [];
+    wins.forEach(function (w) {
+      if (w[1] <= a || w[0] >= b) { out.push(w); return; }
+      if (w[0] < a) out.push([w[0], a]);
+      if (w[1] > b) out.push([b, w[1]]);
+    });
+    return out;
+  }
+
+  function build(input) {
+    var errors = [];
+    function tm(key, label, required) {
+      var v = parseTime(input[key]);
+      if (v == null && (required || String(input[key] || '').trim())) errors.push(label + ' is missing or not a time');
+      return v;
+    }
+    var centreOpen = tm('centreOpen', 'Centre open', true), centreClose = tm('centreClose', 'Centre close', true);
+    // Main Pool: one or more open windows, e.g. "06:30-13:00, 17:30-19:30"
+    var mpWins = parseWindows(input.mpWindows, 'Main Pool window', errors);
+    var tpWins = parseWindows(input.tpWindows, 'Teaching Pool window', errors);
+    // Women's Only: every entry must be a start-end pair; otherwise show the format and run the day
+    // as having no W/O session.
+    var woErrs = [], woWins = parseWindows(input.woSessions, "Women's Only session", woErrs), woError = woErrs.length > 0;
+    if (woError) { woWins = []; errors.push("Women's Only sessions: use 19:30-20:30 format (no W/O session used)"); }
+    var staff = parseStaff(input.staffText, errors);
+    var partiesOn = input.dayType === 'saturday' || input.dayType === 'sunday';   // parties Sat/Sun only
+    var parties = partiesOn ? parseTimeList(input.parties, 'Party start', errors) : [];
+    var partyLen = Math.max(10, parseInt(input.partyLen, 10) || 60);
+    var partyM = Math.min(6, Math.max(1, parseInt(input.partyM, 10) || 3));
+    if (centreOpen == null || centreClose == null) return { errors: errors, fatal: true };
+    if (!staff.length) { errors.push('No staff entered'); return { errors: errors, fatal: true }; }
+
+    // On a party day MP closes for setup, then parties, then setdown (taken out of the MP windows).
+    var P0 = null, P1 = null, setup = null, setdown = null, mpSegs = mpWins;
+    if (parties.length) {
+      P0 = parties[0]; P1 = parties[parties.length - 1] + partyLen;
+      var close = parseTime(input.mpPartyClose), reopen = parseTime(input.mpReopen);
+      if (close == null) close = P0;
+      if (reopen == null) reopen = P1;
+      if (close > P0) { errors.push('MP must close for setup at or before the first party'); close = P0; }
+      if (reopen < P1) { errors.push('MP must reopen at or after the last party ends'); reopen = P1; }
+      setup = [close, P0]; setdown = [P1, reopen];
+      mpSegs = subtractWindow(mpWins, close, reopen);
+    }
+
+    // Grid spans centre hours, extended to cover every shift and pool time.
+    var lo = centreOpen, hi = centreClose;
+    staff.forEach(function (s) { lo = Math.min(lo, s.start); hi = Math.max(hi, s.end); });
+    mpWins.concat(tpWins).forEach(function (w) { lo = Math.min(lo, w[0]); hi = Math.max(hi, w[1]); });
+    if (P1 != null) hi = Math.max(hi, P1);
+    lo = Math.floor(lo / 30) * 30; hi = Math.ceil(hi / 30) * 30;
+    var slots = buildSlots(lo, hi, P0, P1);
+
+    // Requirements per slot, fixed before any assignment is made.
+    var req = slots.map(function (sl) {
+      var mReq = 0, tReq = 0, task = null, wo = false;
+      var inParty = P0 != null && overlaps(sl.start, sl.end, P0, P1);
+      // Rule 1: any open minute in a cell means the cell needs a lifeguard.
+      if (inParty) mReq = partyM;                         // between parties too (M1-M3 stay)
+      else if (mpSegs.some(function (w) { return overlaps(sl.start, sl.end, w[0], w[1]); })) mReq = 1;
+      if (tpWins.some(function (w) { return overlaps(sl.start, sl.end, w[0], w[1]); })) tReq = 1;
+      // ISU / ISD run for the first 60 minutes of the setup / setdown gap; the rest of a longer gap
+      // is blank (general cleaning). T1 coverage is unaffected.
+      // The whole gap (task slots and the blank rest) takes no breaks.
+      var gap = !inParty && ((setup && overlaps(sl.start, sl.end, setup[0], setup[1])) || (setdown && overlaps(sl.start, sl.end, setdown[0], setdown[1])));
+      if (!inParty && setup && overlaps(sl.start, sl.end, setup[0], Math.min(setup[1], setup[0] + TASK_LEN))) task = 'ISU';
+      else if (!inParty && setdown && overlaps(sl.start, sl.end, setdown[0], Math.min(setdown[1], setdown[0] + TASK_LEN))) task = 'ISD';
+      if (tReq && woWins.some(function (w) { return overlaps(sl.start, sl.end, w[0], w[1]); })) wo = true;
+      // Rotation order of the positions open in this slot: M1 (-> M2 -> M3) -> T1 -> off
+      var circle = [];
+      for (var k = 1; k <= mReq; k++) circle.push(k);
+      if (tReq) circle.push(T1);
+      return { mReq: mReq, tReq: tReq, total: mReq + tReq, task: task, gap: !!gap, wo: wo, party: sl.party, circle: circle };
+    });
+
+    var ctx = {
+      errors: errors, input: input, slots: slots, req: req, partyM: partyM,
+      style: STYLES[input.style] ? input.style : 'smooth',
+      emergencyDM: !!input.emergencyDM,
+      soloAlternate: (STYLES[input.style] || STYLES.smooth).soloAlternate,
+      people: staff.map(function (s) { return { id: s.id, dm: s.dm, wo: s.wo, start: s.start, end: s.end }; }),
+      P0: P0, P1: P1, setup: setup, setdown: setdown, mpSegs: mpSegs, tpWins: tpWins, woWins: woWins, woError: woError,
+      // Last pool close, read from the windows entered: lifeguards finishing at or after it are closers (EOST).
+      lastClose: mpWins.concat(tpWins).reduce(function (m, w) { return Math.max(m, w[1]); }, -1)
+    };
+    refresh(ctx);
+    return ctx;
+  }
+
+  // Which cells a shift holds.
+  //  - start rounds UP: the first cell is the first slot beginning at or after the start
+  //    (08:15 -> 08:30 cell; in the party window the next 20-min boundary). Nobody is placed
+  //    in a cell before they arrive.
+  //  - a part-cell at the end is dropped (16:15 -> last cell 15:30-16:00)
+  //  - optional setting: a leaver may also take the 20-min party slot their end falls in
+  //  - a shift too short for that still gets the first slot beginning at or after its start
+  //  (Pool open/close times round DOWN instead: see build(), "any open minute".)
+  function presence(ctx, s) {
+    var slots = ctx.slots;
+    var present = slots.map(function (sl) {
+      if (sl.start < s.start || sl.start >= s.end) return false;
+      if (sl.end <= s.end) return true;
+      return !!ctx.input.leaversInto20 && sl.party && sl.len === 20;
+    });
+    if (present.indexOf(true) < 0) {
+      var k = slots.findIndex(function (sl) { return sl.start >= s.start; });
+      if (k >= 0) present[k] = true;
+    }
+    return present;
+  }
+
+  // Recompute everything that depends on the staff list and shift times (no re-solve).
+  function refresh(ctx) {
+    var people = ctx.people;
+    people.forEach(function (p) {
+      p.present = presence(ctx, p);
+      p.first = p.present.indexOf(true);
+      p.last = p.present.lastIndexOf(true);
+      p.shiftLen = Math.max(30, p.end - p.start);
+      p.mid = (p.start + p.end) / 2;
+      p.needsBreak = !p.dm && (p.end - p.start) > BREAK_OVER;   // DMs get no break (they are off-grid)
+      p.closer = !p.dm && ctx.lastClose >= 0 && p.end >= ctx.lastClose;   // only closers get EOST
+      p.maxRun = p.dm && ctx.emergencyDM ? DM_EMERGENCY_MAX : MAX_POOLSIDE;   // lifeguards always 90
+      // Start/end of shift rules count only slots where a pool is open.
+      p.startSlots = []; p.endT = -1;
+      for (var t = p.first; t >= 0 && t <= p.last; t++) {
+        if (!ctx.req[t].total) continue;
+        if (p.startSlots.length < 2) p.startSlots.push(t);
+        p.endT = t;
+      }
+    });
+    ctx.anyWO = people.some(function (p) { return p.wo; });
+    ctx.req.forEach(function (r, t) {
+      var present = [];
+      people.forEach(function (p, i) { if (p.present[t]) present.push(i); });
+      var lgs = present.filter(function (i) { return !people[i].dm; });
+      var dms = present.filter(function (i) { return people[i].dm; });
+      r.present = present;
+      r.uncovered = Math.max(0, r.total - present.length);
+      r.woCount = present.filter(function (i) { return people[i].wo; }).length;
+      // Pref 3: exactly one lifeguard + a DM and one position -> they alternate, lifeguard first.
+      r.solo = ctx.soloAlternate !== false && r.total === 1 && lgs.length === 1 && dms.length >= 1;
+      r.soloLG = lgs.length === 1 ? lgs[0] : -1;
+      // Positions filled, in priority M1, T1, M2, M3 (if short of bodies the rest are uncovered,
+      // so an open pool keeps at least one lifeguard if at all possible).
+      var prio = [];
+      if (r.mReq > 0) prio.push(1);
+      if (r.tReq) prio.push(T1);
+      for (var k = 2; k <= r.mReq; k++) prio.push(k);
+      r.fill = prio.slice(0, Math.min(prio.length, present.length));
+      r.lgsOutnumber = lgs.length > r.total;   // more lifeguards than open positions
+      // Every lifeguard in is needed on a position unless a DM steps in.
+      r.lgsAllNeeded = r.total > 0 && lgs.length > 0 && lgs.length <= r.fill.length;
+      r.dms = dms;
+      r.lgs = lgs;
+    });
+    // Start of shift: exempt when lifeguards outnumber the open positions in both counting slots.
+    people.forEach(function (p) {
+      p.startExempt = p.dm || !p.startSlots.length || p.startSlots.every(function (t) { return ctx.req[t].lgsOutnumber; });
+    });
+  }
+
+  /* ---------------- Editing staff in place (never re-solves) ---------------- */
+  function setShift(ctx, i, start, end) { ctx.people[i].start = start; ctx.people[i].end = end; refresh(ctx); }
+  function renamePerson(ctx, i, id) { ctx.people[i].id = id; }
+  function setFlags(ctx, i, dm, wo) { ctx.people[i].dm = !!dm; ctx.people[i].wo = !!wo; refresh(ctx); }
+  function addPerson(ctx, labels, s) {
+    ctx.people.push({ id: s.id, dm: !!s.dm, wo: !!s.wo, start: s.start, end: s.end });
+    labels.push(new Array(ctx.slots.length).fill(null));
+    refresh(ctx);
+  }
+  function removePerson(ctx, labels, i) { ctx.people.splice(i, 1); labels.splice(i, 1); refresh(ctx); }
+
+  /* ---------------- Search ---------------- */
+
+  // Can person p start (or continue) their break in slot t?
+  // No breaks in a setup/setdown gap (ISU/ISD slots or the blank rest), the person's first/last cell,
+  // or near the shift edges.
+  // In the party window a break is two consecutive 20-min slots.
+  function breakOk(ctx, p, t) {
+    var P = ctx.people[p], sl = ctx.slots[t], r = ctx.req[t];
+    if (!P.needsBreak || r.gap || t <= P.first || t >= P.last) return false;
+    if (sl.start < P.start + BREAK_EDGE || sl.end > P.end - BREAK_EDGE) return false;
+    if (sl.len === 30) return true;
+    if (sl.party && sl.len === 20) {
+      var n = ctx.slots[t + 1];
+      return !!n && n.party && n.len === 20 && t + 1 < P.last && !ctx.req[t + 1].gap && n.end <= P.end - BREAK_EDGE;
+    }
+    return false;
+  }
+
+  // Next step in the rotation order after position pr: the next position, or O (go off) after the last.
+  // undefined if pr is not open in this slot (e.g. M3 just after the party window): no preference then.
+  function nextPos(r, pr, noOff) {
+    var i = r.circle.indexOf(pr);
+    if (i < 0) return undefined;
+    // Nobody off: M holders rotate M1 -> M2 -> M3 -> M1 (the T1 holder stays put).
+    if (noOff && isM(pr) && r.mReq > 1) return pr < r.mReq ? pr + 1 : 1;
+    return i + 1 < r.circle.length ? r.circle[i + 1] : O;
+  }
+
+  // Pref 1 + positions rotate: cost of moving from role pr (previous slot) to rr.
+  // p2 = position two slots back if the person was on in both earlier slots (for 3 in a row).
+  // exempt = W/O exception: a (WO) lifeguard may stay on T1 during a W/O session.
+  // noOff = in this slot every lifeguard on shift holds a position (nobody is off).
+  function transCost(pr, rr, r, p2, exempt, noOff) {
+    if (isOn(rr)) {
+      if (isOn(pr)) {
+        if (pr === rr) return (exempt || (rr === T1 && noOff)) ? 0 : W.SAME_POS + (p2 === rr ? W.SAME_POS3 : 0);
+        var nx = nextPos(r, pr, noOff);
+        if (nx === undefined || nx === rr) return 0;
+        return r.party ? W.CIRCLE_SKIP : W.T_TO_M;
+      }
+      if (pr === X) return 0;
+      return rr === r.circle[0] ? 0 : W.OFF_TO_LATER;
+    }
+    if (isOn(pr)) {
+      var n2 = nextPos(r, pr, noOff);
+      return (n2 === undefined || n2 === O) ? 0 : W.OFF_EARLY;
+    }
+    return 0;
+  }
+
+  // Relief-chain check on the moves of one slot change. nextOf[q] = position now held by whoever held q
+  // before (0 if they kept q, went off, or q was empty). Each position has at most one mover in and
+  // out, so moves form paths (valid chains) or closed loops. Returns the kinds of loop found (bits).
+  var LOOP_M = 1, LOOP_SWAP2 = 2, LOOP_OTHER = 4;
+  function chainLoop(nextOf) {
+    var kinds = 0;
+    for (var q = 1; q <= 7; q++) {
+      if (!nextOf[q]) continue;
+      var x = q, n = 0, hasT = false, closed = false;
+      while (nextOf[x] && n < 8) { if (x === T1) hasT = true; x = nextOf[x]; n++; if (x === q) { closed = true; break; } }
+      if (closed) kinds |= !hasT ? LOOP_M : (n === 2 ? LOOP_SWAP2 : LOOP_OTHER);
+    }
+    return kinds;
+  }
+
+  // Everything in the cost that depends on WHICH position a person takes (not just being on).
+  function posCost(ctx, st, p, pos, r, noOff) {
+    var per = ctx.people[p], pr = st.role[p], p2 = st.p2[p];
+    var exempt = r.wo && pos === T1 && per.wo;
+    var c = transCost(pr, pos, r, p2, exempt, noOff);
+    if (pos === T1 && r.wo && !per.wo) c += W.WO_MISS;                          // Rule 5
+    // (a) Same pool for more than 60 minutes in a row (M1/M2/M3 = one pool). Exception: a (WO)
+    // lifeguard on T1 for a W/O session. A forced case (no DM, nobody can come off) is flagged.
+    if (isOn(pr) && poolOfRole(pr) === poolOfRole(pos) && st.spr[p] >= POOL_RUN && !exempt) c += W.SAME_POOL;
+    // Nobody off: the M holders rotate M1 -> M2 -> M3 -> M1 each slot so the matrix shows them moving.
+    if (noOff && r.mReq > 1 && isM(pr) && pr === pos) c += W.NO_ROTATE;
+    // Nobody off: the T1 holder will have to stay, so prefer the person with the most recent time off.
+    if (pos === T1 && noOff && isOn(pr)) c += W.T1_TIRED * st.consec[p] / 30;
+    if (isOn(pr) && p2 && poolOfRole(p2) === poolOfRole(pos) && poolOfRole(pr) !== poolOfRole(pos)) {
+      c += st.tri[p] ? W.TRIPLE_REPEAT : W.TRIPLE_FIRST;                          // Pref 4: triple
+    }
+    return c;
+  }
+
+  // All orderings of 0..k-1 (k <= 5); for larger k only the identity (a fallback for 5+ M positions).
+  var permCache = {};
+  function permutations(k) {
+    if (permCache[k]) return permCache[k];
+    var out = [];
+    if (k > 5) { var id = []; for (var i = 0; i < k; i++) id.push(i); out.push(id); }
+    else (function rec(cur, used) {
+      if (cur.length === k) { out.push(cur.slice()); return; }
+      for (var j = 0; j < k; j++) if (!used[j]) { used[j] = 1; cur.push(j); rec(cur, used); cur.pop(); used[j] = 0; }
+    })([], []);
+    return (permCache[k] = out);
+  }
+
+  // Who is on (ignoring which position): every set of the right size from the people present.
+  function onSets(ctx, t) {
+    var r = ctx.req[t], pres = r.present, k = r.fill.length, out = [];
+    (function rec(i, chosen) {
+      if (chosen.length === k) { out.push(chosen.slice()); return; }
+      for (var j = i; j < pres.length; j++) { chosen.push(pres[j]); rec(j + 1, chosen); chosen.pop(); }
+    })(0, []);
+    return out;
+  }
+
+  /*
+   * PLAN AHEAD (exact, for the hard rules).
+   * Before the main search, solve a simplified version of the whole day where each person is only
+   * "on" or "off" and we track their continuous poolside minutes. Costs counted: uncovered, 90-min
+   * breaches, runs over 60, DM on rotation, W/O cover, missing EOST (and the solo alternation rule),
+   * plus the run-length preferences (they depend only on continuous minutes). A backward pass then
+   * gives, for every reachable situation after slot t, the minimum such cost for the REST of the day.
+   * The main search ranks partial rotas by (cost so far + that minimum), so a choice now that forces a
+   * DM or a breach later (e.g. not resting L4-L6 before 16:00) is penalised immediately, not when the
+   * search reaches 16:00. The simplification ignores positions, breaks, handover and the other
+   * preferences, so the figure is a lower bound.
+   */
+  // Key for "continuous minutes of everyone on shift in slot t". Numeric (fast) for up to 10 people.
+  function ccKey(ctx, t, cc) {
+    var pres = ctx.req[t].present, i;
+    if (pres.length <= 10) {
+      var key = 0;
+      for (i = 0; i < pres.length; i++) key = key * 32 + Math.min(31, Math.ceil(cc[pres[i]] / 5));
+      return key;
+    }
+    var s = '';
+    for (i = 0; i < pres.length; i++) s += cc[pres[i]] + ',';
+    return s;
+  }
+  // Was every lifeguard on shift in slot t-1 on a position? onPrev(i) says whether person i was on then.
+  function prevNobodyOff(ctx, t, onPrev) {
+    if (t === 0) return false;
+    var r = ctx.req[t - 1];
+    if (!r.total || !r.lgs.length) return false;
+    for (var i = 0; i < r.lgs.length; i++) if (!onPrev(r.lgs[i])) return false;
+    return true;
+  }
+  // Is a run past 60 minutes for person p in slot t exempt? (single (WO) lifeguard during W/O)
+  function over60Exempt(ctx, p, r) { return r.wo && ctx.people[p].wo && r.woCount === 1; }
+
+  // Relaxed hard cost of putting `set` on in slot t, from continuous minutes `cc`; fills `out` with new cc.
+  // Returns -1 if the set breaks the solo alternation rule.
+  function relaxedStep(ctx, t, cc, set, out) {
+    var P = ctx.people, r = ctx.req[t], len = ctx.slots[t].len, cost = r.uncovered * W.UNCOVERED;
+    var woOn = false, over = 0, lgOn = 0;
+    out.fill(0);
+    for (var i = 0; i < set.length; i++) {
+      var p = set[i];
+      if (P[p].wo) woOn = true;
+      if (!P[p].dm) lgOn++;
+      out[p] = cc[p] + len;
+      if (out[p] > P[p].maxRun) cost += W.BREACH;
+      if (!P[p].dm && !r.party && cc[p] >= PREF_RUN && !over60Exempt(ctx, p, r)) over++;
+      // run-length preferences depend only on continuous minutes, so plan-ahead counts them too
+      cost += W.RUN * cc[p] / 30;
+      if (r.party && cc[p] >= PARTY_RUN) cost += W.PARTY_FOURTH_ON;
+      if (P[p].dm && !r.solo) cost += W.DM_PER_30 * len / 30;
+      if (t === P[p].last && P[p].closer) cost += W.EOST_MISSING;
+    }
+    var noOff = r.total > 0 && r.lgs.length > 0 && lgOn === r.lgs.length;
+    if (noOff && prevNobodyOff(ctx, t, function (i) { return cc[i] > 0; })) cost += W.NOBODY_OFF;   // (b) second slot in a row
+    if (noOff && over > 0) over--;                  // the T1 holder who must stay may go to 90
+    cost += over * W.OVER60;
+    if (r.wo && r.tReq && !woOn) cost += W.WO_MISS;   // nobody (WO) on, so T1 cannot be (WO)
+    // Start / end of shift rules (they depend only on who is on, so plan-ahead counts them too)
+    for (var q = 0; q < r.lgs.length; q++) {
+      var lg = r.lgs[q], per = P[lg];
+      if (out[lg] > 0) continue;                                    // on a position
+      if (t === per.last && t === per.endT && !per.closer) cost += W.END_LAST;
+      if (!per.startExempt) {
+        var ss = per.startSlots;
+        if (ss.length === 1 && t === ss[0]) cost += W.START_IDLE;
+        if (ss.length === 2 && t === ss[1] && ss[0] === t - 1 && !(cc[lg] > 0)) cost += W.START_IDLE;
+      }
+    }
+    if (r.solo) {
+      var L = r.soloLG, prevOn = cc[L] > 0, onNow = out[L] > 0;
+      if (prevOn && onNow) return -1;
+      if (!prevOn && !onNow && t !== P[L].last) return -1;
+    }
+    return cost;
+  }
+  // Two situations with the same minutes for every lifeguard: if one is no more costly so far AND
+  // every DM in it is at least as rested, the other can never do better, so it is dropped.
+  // (This removes most "DM was on earlier" variants, which otherwise multiply the situation count.)
+  function pruneDominatedDM(ctx, t, cur, limit) {
+    var pres = ctx.req[t].present, P = ctx.people;
+    var lg = pres.filter(function (p) { return !P[p].dm; }), dms = pres.filter(function (p) { return P[p].dm; });
+    var groups = new Map(), out = [];
+    cur.forEach(function (v) {
+      if (v.f > limit) return;
+      if (!dms.length) { out.push(v); return; }
+      var g = '';
+      for (var i = 0; i < lg.length; i++) g += v.cc[lg[i]] + ',';
+      var arr = groups.get(g);
+      if (!arr) groups.set(g, arr = []);
+      arr.push(v);
+    });
+    groups.forEach(function (arr) {
+      arr.sort(function (x, y) { return x.f - y.f; });   // stable
+      var kept = [];
+      for (var i = 0; i < arr.length; i++) {
+        var v = arr[i], dominated = false;
+        for (var j = 0; j < kept.length && !dominated; j++) {
+          var k = kept[j], all = true;
+          for (var d = 0; d < dms.length; d++) if (k.cc[dms[d]] > v.cc[dms[d]]) { all = false; break; }
+          if (all) dominated = true;            // kept one is cheaper (sorted) and its DMs are as rested
+        }
+        if (!dominated) { kept.push(v); out.push(v); }
+      }
+    });
+    return out;
+  }
+
+  function planAhead(ctx) {
+    var S = ctx.slots.length, N = ctx.people.length;
+    var sets = ctx.onSets, layers = [];
+    // forward: reachable situations per slot
+    // Situations whose cost so far is already worse than the best by about a whole breach are dropped
+    // (PLAN_MARGIN): keeping them makes the party window explode. Situations that only use extra DM
+    // slots are kept, because spending DM time early can be what avoids a breach later.
+    var prev = [{ cc: new Int16Array(N), f: 0 }], tmp = new Int16Array(N), i, j, st, c;
+    for (var t1 = 0; t1 < S; t1++) {
+      var cur = new Map(), minF = Infinity, ss = sets[t1];
+      for (i = 0; i < prev.length; i++) {
+        st = prev[i];
+        st.edges = [];            // (cost, next key) pairs, reused by the backward pass
+        for (j = 0; j < ss.length; j++) {
+          c = relaxedStep(ctx, t1, st.cc, ss[j], tmp);
+          if (c < 0) continue;
+          var f = st.f + c, k = ccKey(ctx, t1, tmp), ex = cur.get(k);
+          st.edges.push(c, k);
+          if (!ex) cur.set(k, { cc: Int16Array.from(tmp), f: f });
+          else if (f < ex.f) ex.f = f;
+          if (f < minF) minF = f;
+        }
+      }
+      var list = pruneDominatedDM(ctx, t1, cur, minF + W.PLAN_MARGIN);
+      if (list.length > PLAN_CAP) { list.sort(function (x, y) { return x.f - y.f; }); list.length = PLAN_CAP; }
+      var kept = new Map();
+      for (i = 0; i < list.length; i++) kept.set(ccKey(ctx, t1, list[i].cc), list[i]);
+      layers.push(kept);
+      prev = list;
+    }
+    // backward: minimum hard cost for slots t+1.. given the situation after slot t
+    var ctg = [];
+    ctg[S - 1] = new Map();
+    layers[S - 1].forEach(function (v, k) { ctg[S - 1].set(k, 0); });
+    for (var t2 = S - 2; t2 >= 0; t2--) {
+      var m = new Map(), nxt = ctg[t2 + 1];
+      layers[t2].forEach(function (v, k) {
+        var best = Infinity, e = v.edges;
+        for (var q = 0; q < e.length; q += 2) {
+          var hv = nxt.get(e[q + 1]);
+          if (hv != null && e[q] + hv < best) best = e[q] + hv;
+        }
+        m.set(k, best);
+        v.edges = null;
+      });
+      ctg[t2] = m;
+    }
+    return ctg;
+  }
+
+  function newState(N) {
+    return {
+      cost: 0, parent: null, assign: null,
+      role: new Int8Array(N),      // role in the previous slot (X if not on shift then)
+      consec: new Int16Array(N),   // continuous poolside minutes up to the previous slot
+      offRun: new Int8Array(N),    // consecutive off slots (capped)
+      p2: new Int8Array(N),        // position two slots back, if on in both earlier slots
+      brk: new Int8Array(N),       // 0 no break yet, 1 first half of a party break taken, 2 done
+      tri: new Int8Array(N),       // triples so far
+      cum: new Int16Array(N),      // total poolside minutes so far
+      spr: new Int16Array(N)       // continuous minutes on the current pool (M1/M2/M3 = one pool)
+    };
+  }
+
+  function expand(ctx, beam, t, relax, width) {
+    var slots = ctx.slots, r = ctx.req[t], sl = slots[t], P = ctx.people, N = P.length;
+    var pres = r.present, len = sl.len, slotMid = (sl.start + sl.end) / 2;
+    var prevParty = t > 0 && slots[t - 1].party;
+    var fill = r.fill, k = fill.length, sets = ctx.onSets[t], perms = permutations(k);
+    var map = new Map();
+    // Scratch arrays: evaluate() writes the new values for people on shift in this slot only.
+    var nr = new Int8Array(N), nc = new Int16Array(N), no = new Int8Array(N),
+        np2 = new Int8Array(N), nb = new Int8Array(N), ntri = new Int8Array(N), ncum = new Int16Array(N),
+        nspr = new Int16Array(N);
+    var leaverMask = pres.map(function (p) { return !P[p].dm && P[p].end - sl.start <= LEAVER_WINDOW; });
+
+    // Score assignment `a` from state `st`. Returns the new total cost; scratch holds the new values.
+    function evaluate(st, a, handoverBad) {
+      var cost = st.cost + r.uncovered * W.UNCOVERED + (handoverBad === 1 ? W.SWAP : handoverBad === 2 ? W.HANDOVER : 0);
+      var leaversOff = 0, stayersOn = 0, dmOn = false, idleRested = false;
+      // Nobody off this slot: every lifeguard on shift holds a position.
+      var noOff = r.total > 0 && r.lgs.length > 0;
+      for (var z = 0; z < r.lgs.length && noOff; z++) if (!isOn(a[r.lgs[z]])) noOff = false;
+      if (noOff && prevNoOff) cost += W.NOBODY_OFF;                          // (b) second slot in a row
+      for (var i = 0; i < pres.length; i++) {
+        var p = pres[i], per = P[p], pr = st.role[p], rr = a[p];
+        var wasOn = isOn(pr), on = isOn(rr);
+        nr[p] = rr; nb[p] = st.brk[p]; ntri[p] = st.tri[p]; ncum[p] = st.cum[p]; nspr[p] = 0;
+        if (on) {
+          var c0 = wasOn ? st.consec[p] : 0, c1 = c0 + len;
+          nc[p] = c1;
+          if (c1 > per.maxRun) cost += W.BREACH;                           // Rule 2 (DM 120 in emergency mode)
+          // 60-min run (a T1 holder who must stay on in a nobody-off slot may go to 90)
+          if (!per.dm && !sl.party && c0 >= PREF_RUN && !over60Exempt(ctx, p, r) && !(noOff && pr === T1 && rr === T1)) cost += W.OVER60;
+          cost += posCost(ctx, st, p, rr, r, noOff);                       // rotation, same pool, W/O, triples
+          nspr[p] = (wasOn && poolOfRole(pr) === poolOfRole(rr) ? st.spr[p] : 0) + len;
+          if (wasOn && st.p2[p] && poolOfRole(st.p2[p]) === poolOfRole(rr) && poolOfRole(pr) !== poolOfRole(rr)) ntri[p] = st.tri[p] + 1;
+          np2[p] = wasOn ? pr : 0; no[p] = 0;
+          cost += W.RUN * c0 / 30 + W.CUM * (st.cum[p] / per.shiftLen) * (len / 30);   // Pref 2
+          ncum[p] = st.cum[p] + len;
+          if (per.dm && !r.solo) cost += W.DM_PER_30 * len / 30;            // Rule 4
+          if (per.dm && c0 >= 3 * len && !ctx.emergencyDM) cost += W.DM_RUN4;  // smooth: DM at most 3 slots in a row
+          if (per.dm && wasOn) cost += W.DM_REPEAT;                         // smooth: consecutive DM slots only when needed
+          if (per.dm) dmOn = true;
+          if (sl.party) {                                                   // Pref 6
+            if ((pr === O || pr === B) && st.offRun[p] === 1 && prevParty) cost += W.PARTY_SINGLE_OFF;
+            if (c0 >= PARTY_RUN) cost += W.PARTY_FOURTH_ON;
+          }
+          if (st.brk[p] === 1) { nb[p] = 0; cost += W.BREAK_LOST; }
+          if (t === per.last && per.closer) cost += W.EOST_MISSING;         // EOST wanted in a closer's last cell
+          if (!per.dm && !leaverMask[i]) stayersOn++;
+        } else {
+          nc[p] = 0; np2[p] = 0;
+          no[p] = (pr === O || pr === B || pr === E) ? Math.min(st.offRun[p] + 1, 9) : 1;
+          cost += transCost(pr, rr, r, 0, false, noOff);
+          if (rr === B) {                                                   // Rule 6
+            if (st.brk[p] === 1) { nb[p] = 2; cost -= W.BREAK_MISSING; }
+            else {
+              nb[p] = sl.party ? 1 : 2;
+              if (nb[p] === 2) cost -= W.BREAK_MISSING;
+              cost += W.BREAK_FROM_MIDDLE * Math.abs(slotMid - per.mid) / 30;
+              if (sl.party) cost += W.BREAK_IN_PARTY;
+            }
+          } else if (st.brk[p] === 1) { nb[p] = 0; cost += W.BREAK_LOST; }
+          if (t === per.first && r.total > 0 && !per.dm) cost += W.START_OFF;   // Pref 7
+          if (rr === O && leaverMask[i]) leaversOff++;
+        }
+        // The break is charged as a debt on the first cell and refunded when it is taken, so the
+        // search sees an unplaced break straight away rather than at the end of the shift.
+        if (t === per.first && per.needsBreak) cost += W.BREAK_MISSING;
+        if (per.dm) continue;
+        // Idle and rested: in shift, plain off (not break / ISU / ISD / EOST), not the final cell,
+        // and no position in the previous slot (or this is their first slot). A lifeguard off during
+        // their first two counting slots also counts: a DM covering is never why they are off then.
+        if (rr === O && !r.task && t !== per.last && (!wasOn || per.startSlots.indexOf(t) >= 0)) idleRested = true;
+        // START OF SHIFT: on a position in at least one of the first two counting slots.
+        if (!per.startExempt) {
+          var ss = per.startSlots;
+          if (ss.length === 1 && t === ss[0] && !on) cost += W.START_IDLE;
+          if (ss.length === 2 && t === ss[1] && !on && ss[0] === t - 1 && !wasOn) cost += W.START_IDLE;
+        }
+        // END OF SHIFT: never off for more than one slot before the last cell; a non-closer's last
+        // cell is a position (a closer's is EOST). Slots after the last pool close do not count.
+        if (t === per.endT) {
+          var offBefore = (!wasOn && pr !== X) ? st.offRun[p] : 0;
+          if (t === per.last) {
+            if (!per.closer && !on) cost += W.END_LAST;
+            if (offBefore > 1) cost += W.END_IDLE;
+          } else if (!on && 1 + offBefore > 1) cost += W.END_IDLE;
+        }
+      }
+      // NO DM WHILE A LIFEGUARD IS IDLE: a DM on a position while a lifeguard is idle and rested,
+      // unless there are fewer lifeguards than open positions (near-hard; flagged).
+      if (dmOn && idleRested && r.lgs.length >= r.total) cost += W.DM_IDLE;
+      cost += W.LEAVER * leaversOff * stayersOn;                              // Pref 5
+      return cost;
+    }
+
+    // Rotas in the same situation for everyone on shift are merged (cheapest kept).
+    function stateKey() {
+      var key = '';
+      for (var q = 0; q < pres.length; q++) {
+        var z = pres[q];
+        var code = nr[z] | (Math.min(31, Math.ceil(nc[z] / 5)) << 4) | (Math.min(no[z], 2) << 9) |
+                   (np2[z] << 11) | (nb[z] << 15) | (Math.min(ntri[z], 2) << 17) | (Math.min(31, Math.ceil(nspr[z] / 5)) << 19);
+        key += String.fromCharCode(code & 0xffff, code >>> 16);
+      }
+      return key;
+    }
+
+    // Full state for a surviving entry (only built for the few kept after ranking).
+    function materialize(e) {
+      evaluate(e.st, e.a, e.hb);
+      var st = e.st;
+      var ns = {
+        cost: e.cost, h: e.h, parent: st, assign: e.a,
+        role: Int8Array.from(st.role), consec: Int16Array.from(st.consec), offRun: Int8Array.from(st.offRun),
+        p2: Int8Array.from(st.p2), brk: Int8Array.from(st.brk), tri: Int8Array.from(st.tri), cum: Int16Array.from(st.cum),
+        spr: Int16Array.from(st.spr)
+      };
+      for (var q = 0; q < N; q++) if (!P[q].present[t]) ns.role[q] = X;
+      for (var i = 0; i < pres.length; i++) {
+        var p = pres[i];
+        ns.role[p] = nr[p]; ns.consec[p] = nc[p]; ns.offRun[p] = no[p];
+        ns.p2[p] = np2[p]; ns.brk[p] = nb[p]; ns.tri[p] = ntri[p]; ns.cum[p] = ncum[p]; ns.spr[p] = nspr[p];
+      }
+      return ns;
+    }
+
+    var ctgNow = ctx.costToGo[t], ccScratch = new Int16Array(N), bestSeen = Infinity;
+    var a = new Int8Array(N), inSet = new Int8Array(N), keptC = [], keptP = [], keptH = [], nextOf = new Int8Array(8);
+    // position cost per (person, fill position) for the current state; second table for "nobody off"
+    var pcSome = new Float64Array(N * 8), pcNone = new Float64Array(N * 8), pc;
+    var prevNoOff = false;
+    for (var si = 0; si < beam.length; si++) {
+      var st = beam[si];
+      prevNoOff = prevNobodyOff(ctx, t, function (i) { return isOn(st.role[i]); });
+      for (var g0 = 0; g0 < pres.length; g0++) {
+        for (var j1 = 0; j1 < k; j1++) {
+          pcSome[pres[g0] * 8 + j1] = posCost(ctx, st, pres[g0], fill[j1], r, false);
+          if (r.lgsAllNeeded) pcNone[pres[g0] * 8 + j1] = posCost(ctx, st, pres[g0], fill[j1], r, true);
+        }
+      }
+      for (var s = 0; s < sets.length; s++) {
+        var set = sets[s];
+        inSet.fill(0);
+        for (var j0 = 0; j0 < set.length; j0++) inSet[set[j0]] = 1;
+        // Pref 3 special case: one lifeguard + DM on one pool alternate every slot, lifeguard first.
+        if (r.solo) {
+          var L = r.soloLG, prevOn = isOn(st.role[L]), onNow = !!inSet[L];
+          if (prevOn && onNow) continue;
+          if (!prevOn && !onNow && t !== P[L].last) continue;
+        }
+        // Plan-ahead figure for where this choice leads; skip it if the plan-ahead pass ruled it out.
+        var hard = 0, overN = 0, lgOn = 0;   // this slot's DM / breach / over-60 / EOST cost (part of what evaluate() will add)
+        for (var g = 0; g < pres.length; g++) {
+          var pg = pres[g];
+          if (inSet[pg]) {
+            var cg = isOn(st.role[pg]) ? st.consec[pg] : 0;
+            ccScratch[pg] = cg + len;
+            if (ccScratch[pg] > P[pg].maxRun) hard += W.BREACH;
+            if (P[pg].dm) { if (!r.solo) hard += W.DM_PER_30 * len / 30; }
+            else {
+              lgOn++;
+              if (t === P[pg].last && P[pg].closer) hard += W.EOST_MISSING;
+              if (!sl.party && cg >= PREF_RUN && !over60Exempt(ctx, pg, r)) overN++;
+            }
+          } else ccScratch[pg] = 0;
+        }
+        var noOffSet = r.total > 0 && r.lgs.length > 0 && lgOn === r.lgs.length;
+        if (noOffSet && prevNoOff) hard += W.NOBODY_OFF;
+        hard += (noOffSet && overN > 0 ? overN - 1 : overN) * W.OVER60;
+        pc = noOffSet ? pcNone : pcSome;
+        var hv = ctgNow.get(ccKey(ctx, t, ccScratch));
+        if (hv == null) { if (!relax) continue; hv = 1e12; }
+        // Hopeless already (far behind the best found this slot)? Skip without scoring it.
+        if (st.cost + hard + hv > bestSeen + W.PRUNE_GAP) continue;
+
+        var dmIdle = false;   // a DM on shift with no position this slot (DMs never take breaks)
+        for (var d0 = 0; d0 < r.dms.length; d0++) if (!inSet[r.dms[d0]]) dmIdle = true;
+        // Which person takes which position: rank every layout on its position costs, keep the best few.
+        keptC.length = 0; keptP.length = 0; keptH.length = 0;
+        for (var pi = 0; pi < perms.length; pi++) {
+          var perm = perms[pi], c = 0;
+          nextOf.fill(0);
+          for (var j = 0; j < k; j++) {
+            var p = set[perm[j]], pos = fill[j], pr = st.role[p];
+            if (isOn(pr) && pr !== pos) nextOf[pr] = pos;     // the holder of pr moves to pos
+            c += pc[p * 8 + j];
+          }
+          // CLEAN RELIEF CHAIN: moves must form chains (someone comes on, the displaced holder takes
+          // the next position, ..., the last one goes off). A closed loop means positions were
+          // exchanged with nobody coming off. Allowed loops: the M1 -> M2 -> M3 -> M1 rotation when
+          // nobody is off, and a two-person M <-> T1 swap covered by an idle DM (last resort).
+          var loop = chainLoop(nextOf), hbad = 0;
+          var bad = (loop & LOOP_OTHER) || ((loop & LOOP_SWAP2) && !dmIdle) || ((loop & LOOP_M) && !noOffSet);
+          if (bad) { if (!relax) continue; hbad = 2; c += W.HANDOVER; }
+          else if (loop & LOOP_SWAP2) { hbad = 1; c += W.SWAP; }       // DM covers the swap (last resort)
+          var ins = keptC.length;
+          while (ins > 0 && c < keptC[ins - 1]) ins--;           // ties keep the earlier layout
+          if (ins < PERMS_KEPT) {
+            keptC.splice(ins, 0, c); keptP.splice(ins, 0, pi); keptH.splice(ins, 0, hbad);
+            if (keptC.length > PERMS_KEPT) { keptC.pop(); keptP.pop(); keptH.pop(); }
+          }
+        }
+
+        for (var kp = 0; kp < keptP.length; kp++) {
+          var perm2 = perms[keptP[kp]];
+          a.fill(X);
+          for (var q0 = 0; q0 < pres.length; q0++) a[pres[q0]] = O;
+          for (var j2 = 0; j2 < k; j2++) a[set[perm2[j2]]] = fill[j2];
+          // Off people: plain off, break, or EOST in their final cell.
+          var offs = [], opts = [];
+          for (var j3 = 0; j3 < pres.length; j3++) {
+            var q = pres[j3];
+            if (a[q] !== O) continue;
+            var per = P[q];
+            if (t === per.last && per.closer) { a[q] = E; continue; }   // EOST: closers only
+            if (st.brk[q] === 1) { offs.push(q); opts.push(sl.party ? [B] : [O]); continue; }
+            if (per.needsBreak && st.brk[q] === 0 && breakOk(ctx, q, t)) { offs.push(q); opts.push([O, B]); }
+          }
+          var total = 1;
+          for (var u = 0; u < opts.length; u++) total *= opts[u].length;
+          for (var n = 0; n < total; n++) {
+            var rem = n, breaks = 0;
+            for (var v = 0; v < offs.length; v++) {
+              var choice = opts[v][rem % opts[v].length];
+              rem = Math.floor(rem / opts[v].length);
+              a[offs[v]] = choice;
+              if (choice === B) breaks++;
+            }
+            if (breaks > 2) continue;
+            var cost = evaluate(st, a, keptH[kp]);
+            if (cost + hv < bestSeen) bestSeen = cost + hv;
+            var key = stateKey(), ex = map.get(key);
+            if (ex && ex.cost <= cost) continue;     // ties keep the first found (input order)
+            map.set(key, { cost: cost, h: hv, st: st, a: Int8Array.from(a), hb: keptH[kp] });
+          }
+        }
+      }
+    }
+    // Rank by cost so far + plan-ahead minimum for the rest of the day. Sort is stable: ties keep input order.
+    var entries = Array.from(map.values());
+    entries.sort(function (x, y) { return (x.cost + x.h) - (y.cost + y.h); });
+    if (entries.length > width) entries.length = width;
+    return entries.map(materialize);
+  }
+
+  function solve(ctx) {
+    var width = (ctx.input && ctx.input.beamWidth) || BEAM_WIDTH;
+    var N = ctx.people.length, S = ctx.slots.length;
+    ctx.onSets = [];
+    for (var t0 = 0; t0 < S; t0++) ctx.onSets.push(onSets(ctx, t0));
+    ctx.costToGo = planAhead(ctx);
+    var beam = [newState(N)];
+    for (var t = 0; t < S; t++) {
+      var next = expand(ctx, beam, t, false, width);
+      if (!next.length) next = expand(ctx, beam, t, true, width);   // only if Rule 3 cannot be met
+      beam = next;
+    }
+    var best = beam[0];
+    var roles = [];
+    for (var p = 0; p < N; p++) roles.push(new Int8Array(S));
+    var st = best;
+    for (var t2 = S - 1; t2 >= 0; t2--) {
+      for (var q = 0; q < N; q++) roles[q][t2] = ctx.people[q].present[t2] ? st.assign[q] : X;
+      st = st.parent;
+    }
+    return { roles: roles, cost: best.cost };
+  }
+
+  /* ---------------- Labels ---------------- */
+
+  // Labels: null = not on shift (grey), '' = off (general cleaning), else the code.
+  function label(ctx, roles) {
+    var P = ctx.people, S = ctx.slots.length;
+    return P.map(function (p, i) {
+      var L = new Array(S).fill(null);
+      for (var t = 0; t < S; t++) {
+        if (!p.present[t]) continue;
+        var ro = roles[i][t], r = ctx.req[t];
+        if (isOn(ro)) L[t] = roleName(ro);
+        else if (ro === B) L[t] = 'break';
+        else if (ro === E) L[t] = 'EOST';
+        else L[t] = (r.task && !p.dm) ? r.task : '';   // DMs do not set up/down
+      }
+      return L;
+    });
+  }
+
+  /* ---------------- Flags (computed from labels, so manual edits are re-checked) ---------------- */
+
+  function isPool(l) { return !!l && (/^M\d$/.test(l) || l === 'T1'); }
+  function poolOf(l) { return l === 'T1' ? 'T' : (/^M\d$/.test(l) ? 'M' : null); }
+  function range(slots, a, b) { return fmt(slots[a].start) + '-' + fmt(slots[b].end); }
+
+  function analyse(ctx, labels) {
+    var P = ctx.people, slots = ctx.slots, req = ctx.req, S = slots.length;
+    var f = { uncovered: [], uncoveredBySlot: [], breaches: [], wo: [], dm: [], handover: [], breaks: [],
+              noEost: [], samePos: [], samePool: [], extra: [], swaps: [], dmIdle: [], startEnd: [], chain: [], noRelief: [], perPerson: [] };
+    var noOffAt = slots.map(function (sl, t) { return nobodyOffAt(ctx, labels, t); });
+
+    // Rule 1: coverage. Every open position (M1..Mk, T1) must be held.
+    for (var t = 0; t < S; t++) {
+      var r = req[t], have = {}, missing = [];
+      P.forEach(function (p, i) { var l = labels[i][t]; if (isPool(l)) have[l] = true; });
+      for (var k = 1; k <= r.mReq; k++) if (!have['M' + k]) missing.push('M' + k);
+      if (r.tReq && !have.T1) missing.push('T1');
+      f.uncoveredBySlot.push(missing);
+      if (missing.length) f.uncovered.push(range(slots, t, t) + ': ' + missing.join(', '));
+    }
+
+    P.forEach(function (p, i) {
+      var L = labels[i], run = 0, runStart = -1, poolMin = 0, triples = 0, brkMin = 0, brkParty = false;
+      var extra = [], eostMid = [];
+      for (var t = 0; t < S; t++) {
+        var l = L[t];
+        // Rule 2: continuous poolside minutes (cells outside the shift count too)
+        if (isPool(l)) {
+          if (run === 0) runStart = t;
+          run += slots[t].len; poolMin += slots[t].len;
+          // Pref 4: triples
+          if (t >= 2 && isPool(L[t - 1]) && isPool(L[t - 2])) {
+            var a = poolOf(L[t - 2]), b = poolOf(L[t - 1]), c = poolOf(l);
+            if (a === c && a !== b) triples++;
+          }
+        }
+        if (!isPool(l) || t === S - 1) {
+          if (run > p.maxRun) {
+            var endT = isPool(l) ? t : t - 1;
+            f.breaches.push(p.id + ' ' + range(slots, runStart, endT) + ' (' + run + ' min)');
+          }
+          if (!isPool(l)) run = 0;
+        }
+        if (l === 'break') { brkMin += slots[t].len; if (slots[t].party) brkParty = true; }
+        if (l && !p.present[t]) extra.push(t);                       // filled cell outside the listed shift
+        if (l === 'EOST' && !(p.closer && t === p.last)) eostMid.push(t);
+      }
+      if (p.needsBreak && brkMin < 30) f.breaks.push(p.id + ': no 30-min break (shift over 5 h)');
+      if (brkParty) f.breaks.push(p.id + ': break falls in the party window (2 x 20 min)');
+      // EOST: only in the last cell of a closer (shift ends at or after the last pool close).
+      if (p.closer && p.last >= 0 && L[p.last] !== 'EOST') {
+        f.noEost.push(p.id + ' (closer): last cell ' + fmt(slots[p.last].start) + ' is ' + (L[p.last] || 'blank') + ', EOST not possible without breaking coverage or the 90-minute cap');
+      }
+      eostMid.forEach(function (t) {
+        f.noEost.push(p.id + ': EOST at ' + fmt(slots[t].start) + (p.dm ? ' (DMs get no EOST)' : p.closer ? ' is not the last cell' : ' (only closers get EOST)'));
+      });
+      // (a) same pool for more than 60 minutes in a row (M1/M2/M3 = one pool)
+      var pr0 = null, pRun = 0, pStart = -1;
+      for (var t4 = 0; t4 <= S; t4++) {
+        var pl = t4 < S ? poolOf(L[t4]) : null;
+        if (pl && pl === pr0) pRun += slots[t4].len;
+        else {
+          if (pr0 && pRun > POOL_RUN) {
+            var why = '';
+            var woEx = pr0 === 'T' && p.wo, lastResort = true;
+            for (var t5 = pStart; t5 < t4; t5++) {
+              if (!(woEx && req[t5].wo)) woEx = false;
+              if (!noOffAt[t5] || req[t5].dms.length) lastResort = false;
+            }
+            why = woEx ? 'W/O exception' : lastResort ? 'last resort: no DM on shift and nobody can come off' : 'no valid alternative';
+            f.samePool.push(p.id + ' ' + (pr0 === 'T' ? 'TP' : 'MP') + ' ' + range(slots, pStart, t4 - 1) + ' (' + pRun + ' min on the same pool; ' + why + ')');
+          }
+          pr0 = pl; pRun = pl ? slots[t4].len : 0; pStart = t4;
+        }
+      }
+      groupRanges(extra).forEach(function (g) {
+        var mins = 0, labs = [];
+        for (var t = g[0]; t <= g[1]; t++) { if (isPool(L[t])) mins += slots[t].len; if (labs.indexOf(L[t]) < 0) labs.push(L[t]); }
+        f.extra.push(p.id + ' ' + range(slots, g[0], g[1]) + ': outside listed shift (' + labs.join(', ') + (mins ? '; ' + mins + ' min poolside' : '') + ')');
+      });
+      // Positions rotate: same position in consecutive slots (W/O exception: (WO) lifeguard on T1 in a session)
+      var rep = [];
+      for (var t2 = 1; t2 < S; t2++) {
+        var l2 = L[t2];
+        if (!isPool(l2) || L[t2 - 1] !== l2) continue;
+        if (l2 === 'T1' && p.wo && req[t2].wo && req[t2 - 1].wo) continue;
+        if (l2 === 'T1' && noOffAt[t2]) continue;   // T1 holder stays while nobody is off
+        rep.push(t2);
+      }
+      groupRanges(rep).forEach(function (g) {
+        f.samePos.push(p.id + ' ' + L[g[0]] + ' ' + range(slots, g[0] - 1, g[1]) + ' (' + (g[1] - g[0] + 2) + ' slots in a row; no valid alternative)');
+      });
+      f.perPerson.push({ id: p.id, dm: p.dm, poolside: poolMin, triples: triples });
+    });
+
+    // CLEAN RELIEF CHAIN validation: every slot change must be chains of moves. Closed loops are only
+    // allowed as the nobody-off M rotation or a two-person M <-> T1 swap covered by an idle DM.
+    for (var t3 = 1; t3 < S; t3++) {
+      var nextL = {}, who = {};
+      P.forEach(function (p, i) {
+        var a = labels[i][t3 - 1], b = labels[i][t3];
+        if (isPool(a) && isPool(b) && a !== b) { nextL[a] = b; who[a] = p.id + ' ' + a + '->' + b; }
+      });
+      var done = {};
+      Object.keys(nextL).forEach(function (q) {
+        if (done[q]) return;
+        var x = q, cyc = [q], closed = false;
+        while (nextL[x] && cyc.length <= 8) { x = nextL[x]; if (x === q) { closed = true; break; } cyc.push(x); }
+        if (!closed) return;
+        cyc.forEach(function (y) { done[y] = true; });
+        var hasT = cyc.indexOf('T1') >= 0, moves = cyc.map(function (y) { return who[y]; }).join(', ');
+        var idleDM = P.some(function (p, i) { var l = labels[i][t3]; return p.dm && (p.present[t3] || l) && !isPool(l) && l !== 'break'; });
+        if (!hasT && noOffAt[t3]) return;                                           // nobody-off M rotation
+        if (hasT && cyc.length === 2 && idleDM) { f.swaps.push('DM covers swap at ' + fmt(slots[t3].start) + ' (' + moves + ')'); return; }
+        f.chain.push(fmt(slots[t3].start) + ': ' + moves + ' (positions exchanged without anyone coming off)');
+      });
+    }
+    f.handover = f.chain;
+    // NOBODY-OFF stretches, listed once each
+    groupRanges(noOffAt.map(function (v, t) { return v ? t : -1; }).filter(function (t) { return t >= 0; })).forEach(function (g) {
+      f.noRelief.push('No relief available ' + range(slots, g[0], g[1]));
+    });
+
+    // Rule 5: Women's Only
+    var woSlots = [];
+    for (var t5 = 0; t5 < S; t5++) {
+      if (!req[t5].wo) continue;
+      var holder = P.findIndex(function (p, i) { return labels[i][t5] === 'T1'; });
+      if (holder < 0 || !P[holder].wo) woSlots.push(t5);
+    }
+    groupRanges(woSlots).forEach(function (g) {
+      f.wo.push(range(slots, g[0], g[1]) + ': T1 is not a (WO) lifeguard' + (ctx.anyWO ? '' : ' (no (WO) lifeguard entered)'));
+    });
+
+    // Rule 4: DM on rotation, with the reason
+    P.forEach(function (p, i) {
+      if (!p.dm) return;
+      var items = [];
+      for (var t = 0; t < S; t++) {
+        if (!isPool(labels[i][t])) continue;
+        items.push({ t: t, reason: dmReason(ctx, labels, i, t) });
+        // NO DM WHILE A LIFEGUARD IS IDLE: list every exception
+        var r4 = req[t];
+        if (r4.lgs.length >= r4.total) {
+          var idle = r4.lgs.filter(function (q) { return idleRestedAt(ctx, labels, q, t); });
+          if (idle.length) f.dmIdle.push(p.id + ' ' + labels[i][t] + ' at ' + fmt(slots[t].start) + ' while ' +
+            idle.map(function (q) { return P[q].id; }).join(', ') + ' idle and rested (no other arrangement kept everyone within the hard rules)');
+        }
+      }
+      // one line per DM slot
+      items.forEach(function (it) { f.dm.push(p.id + ' ' + range(slots, it.t, it.t) + ' ' + labels[i][it.t] + ': ' + it.reason); });
+    });
+    // START / END OF SHIFT (counting only slots with a pool open)
+    P.forEach(function (p, i) {
+      if (p.dm) return;
+      var L = labels[i], ss = p.startSlots;
+      if (!p.startExempt && ss.length && ss.every(function (t) { return !isPool(L[t]); })) {
+        f.startEnd.push(p.id + ': no position in the first ' + (ss.length === 2 ? 'two slots' : 'slot') + ' (' + range(slots, ss[0], ss[ss.length - 1]) + ')');
+      }
+      if (p.endT < 0) return;
+      var k = p.endT === p.last ? p.endT - 1 : p.endT, off = 0;
+      while (k >= p.first && !isPool(L[k]) && L[k] !== 'EOST') { off++; k--; }
+      if (off > 1) f.startEnd.push(p.id + ': off for ' + off + ' slots before the last cell');
+      if (p.endT === p.last && !p.closer && !isPool(L[p.last])) f.startEnd.push(p.id + ': last cell ' + fmt(slots[p.last].start) + ' is not a position');
+    });
+    f.summary = summarise(ctx, labels);
+    return f;
+  }
+
+  // Idle and rested in slot t (see the scheduling rule): in shift, plain off, not the final cell,
+  // and no position in the previous slot, or in their first two counting slots.
+  function idleRestedAt(ctx, labels, q, t) {
+    var p = ctx.people[q], l = labels[q][t];
+    if (!p.present[t] || p.dm || l !== '' || t === p.last) return false;
+    return t === p.first || !isPool(labels[q][t - 1]) || p.startSlots.indexOf(t) >= 0;
+  }
+
+  // One-line summary per tab: DM slots, triples, same-position doubles, longest run, longest idle stretch.
+  function summarise(ctx, labels) {
+    var P = ctx.people, slots = ctx.slots, out = { dmSlots: 0, triples: 0, doubles: 0, longestRun: 0, longestRunBy: '', idle: [] };
+    P.forEach(function (p, i) {
+      var L = labels[i], run = 0, idle = 0, maxIdle = 0;
+      L.forEach(function (l, t) {
+        if (isPool(l)) {
+          if (p.dm) out.dmSlots++;
+          run += slots[t].len;
+          if (run > out.longestRun) { out.longestRun = run; out.longestRunBy = p.id; }
+          if (t > 0 && L[t - 1] === l) out.doubles++;
+          if (t > 1 && isPool(L[t - 1]) && isPool(L[t - 2]) && poolOf(L[t - 2]) === poolOf(l) && poolOf(L[t - 1]) !== poolOf(l)) out.triples++;
+        } else run = 0;
+        if (!p.dm && p.present[t] && l === '' && ctx.req[t].total) { idle += slots[t].len; maxIdle = Math.max(maxIdle, idle); } else idle = 0;
+      });
+      if (!p.dm) out.idle.push({ id: p.id, min: maxIdle });
+    });
+    out.text = 'DM slots ' + out.dmSlots + ' · triples ' + out.triples + ' · same-position doubles ' + out.doubles +
+      ' · longest run ' + out.longestRun + ' min' + (out.longestRunBy ? ' (' + out.longestRunBy + ')' : '') +
+      ' · longest idle: ' + out.idle.map(function (x) { return x.id + ' ' + x.min; }).join(', ');
+    return out;
+  }
+
+  // Nobody off in slot t: every lifeguard (non-DM) on shift holds a position.
+  function nobodyOffAt(ctx, labels, t) {
+    var r = ctx.req[t];
+    if (!r.total) return false;
+    var lgs = r.present.filter(function (i) { return !ctx.people[i].dm; });
+    return lgs.length > 0 && lgs.every(function (i) { return isPool(labels[i][t]); });
+  }
+
+  function dmReason(ctx, labels, dmIdx, t) {
+    var r = ctx.req[t], P = ctx.people, slots = ctx.slots;
+    if (r.solo) return 'one lifeguard + DM on one pool: they alternate';
+    var lgs = r.present.filter(function (i) { return !P[i].dm; });
+    if (lgs.length < r.total) return 'coverage: ' + lgs.length + ' lifeguard' + (lgs.length === 1 ? '' : 's') + ' in for ' + r.total + ' positions';
+    var offNow = lgs.filter(function (i) { return !isPool(labels[i][t]); }).map(function (i) { return P[i].id; });
+    if (lgs.length <= r.total) return 'otherwise nobody would be off: lets ' + offNow.join(', ') + ' come off';
+    var why = [];
+    lgs.forEach(function (i) {
+      var l = labels[i][t];
+      if (isPool(l)) return;
+      // how long would they have been on if they had stayed/gone on now?
+      var mins = slots[t].len, k = t - 1;
+      while (k >= 0 && isPool(labels[i][k])) { mins += slots[k].len; k--; }
+      if (mins > MAX_POOLSIDE) why.push(P[i].id + ' would reach ' + mins + ' min');
+      else if (mins > PREF_RUN && !slots[t].party) why.push(P[i].id + ' would reach ' + mins + ' min (keeping runs to 60 / mixing pools)');
+      else if (l === 'break') why.push(P[i].id + ' on break');
+      else if (l === 'EOST') why.push(P[i].id + ' on EOST');
+      else why.push(P[i].id + ' resting to keep runs short later');
+    });
+    return 'run length: ' + why.join('; ');
+  }
+
+  function groupRanges(idx) {
+    var out = [];
+    idx.forEach(function (t) {
+      var g = out[out.length - 1];
+      if (g && g[1] === t - 1) g[1] = t; else out.push([t, t]);
+    });
+    return out;
+  }
+
+  // Plain-text matrix (used by the node test). '..' = not on shift, '+' = filled outside the shift.
+  function textMatrix(ctx, labels, flags) {
+    var w = 6, pad = function (s, n) { s = String(s); while (s.length < n) s += ' '; return s; };
+    var lines = [pad('', 18) + ctx.slots.map(function (s) { return pad(fmt(s.start), w); }).join('')];
+    ctx.people.forEach(function (p, i) {
+      lines.push(pad(p.id + (p.dm ? ' DM' : '') + ' ' + fmt(p.start) + '-' + fmt(p.end), 18) +
+        labels[i].map(function (l, t) {
+          var s = l == null || (l === '' && !p.present[t]) ? '..' : (l === '' ? '-' : l === 'break' ? 'brk' : l);
+          if (l && !p.present[t]) s += '+';
+          return pad(s, w);
+        }).join(''));
+    });
+    if (flags) lines.push(pad('UNCOVERED', 18) + flags.uncoveredBySlot.map(function (m) { return pad(m.join('/'), w); }).join(''));
+    return lines.join('\n');
+  }
+
+  function run(input) {
+    var t0 = Date.now();
+    var style = applyStyle(input.style);
+    if (input.dmHeavy) { W.DM_PER_30 = 100; W.DM_REPEAT = 0; W.DM_RUN4 = 0; }   // DM-heavy cover option: DM on as much as the rules allow
+    input = Object.assign({}, input, { style: STYLES[input.style] ? input.style : 'smooth' });
+    var ctx = build(input);
+    if (ctx.fatal) return { ctx: ctx, errors: ctx.errors };
+    var sol = solve(ctx);
+    var labels = label(ctx, sol.roles);
+    var flags = analyse(ctx, labels);
+    return { ctx: ctx, labels: labels, flags: flags, errors: ctx.errors, ms: Date.now() - t0, cost: sol.cost, style: style.label };
+  }
+  /* ---------------- Shortage and cover options ---------------- */
+
+  // Shortage after a build: uncovered positions (grouped into time ranges) and hard-rule breaks.
+  function shortage(ctx, flags) {
+    var items = [], slots = ctx.slots, i = 0, S = slots.length, count = 0;
+    while (i < S) {
+      var m = flags.uncoveredBySlot[i];
+      if (!m.length) { i++; continue; }
+      var j = i, key = m.join(',');
+      while (j + 1 < S && flags.uncoveredBySlot[j + 1].join(',') === key) j++;
+      for (var k = i; k <= j; k++) count += m.length;
+      items.push(range(slots, i, j) + ': ' + m.join(', ') + ' short');
+      i = j + 1;
+    }
+    flags.breaches.forEach(function (b) { items.push(b + ' (hard rule broken)'); count += 1; });
+    return { any: items.length > 0, items: items, count: count };
+  }
+  // How bad a result is: uncovered positions + slots of overrun beyond each person's limit.
+  function problemScore(r) {
+    var ctx = r.ctx, n = 0;
+    r.flags.uncoveredBySlot.forEach(function (m) { n += m.length; });
+    ctx.people.forEach(function (p, i) {
+      var run = 0;
+      r.labels[i].forEach(function (l, t) {
+        if (isPool(l)) { run += ctx.slots[t].len; if (run > p.maxRun) n++; } else run = 0;
+      });
+    });
+    return n;
+  }
+  // Problem windows (time ranges) of a result: uncovered slots and slots of runs over the limit.
+  function problemWindows(r) {
+    var ctx = r.ctx, S = ctx.slots.length, bad = new Array(S).fill(false);
+    r.flags.uncoveredBySlot.forEach(function (m, t) { if (m.length) bad[t] = true; });
+    ctx.people.forEach(function (p, i) {
+      var run = 0, start = -1;
+      r.labels[i].forEach(function (l, t) {
+        if (isPool(l)) { if (!run) start = t; run += ctx.slots[t].len; if (run > p.maxRun) for (var k = start; k <= t; k++) bad[k] = true; }
+        else run = 0;
+      });
+    });
+    var wins = [];
+    for (var t = 0; t < S; t++) if (bad[t]) {
+      var a = t; while (t + 1 < S && bad[t + 1]) t++;
+      wins.push([ctx.slots[a].start, ctx.slots[t].end]);
+    }
+    return wins;
+  }
+  function withCovers(input, covers, extra) {
+    var text = String(input.staffText || ''), n0 = 0, m, re = /COVER\s*(\d+)/gi;
+    while ((m = re.exec(text))) n0 = Math.max(n0, +m[1]);   // continue numbering after existing COVER rows
+    var lines = covers.map(function (c, k) { return 'COVER ' + (n0 + k + 1) + ', ' + fmt(c[0]) + ', ' + fmt(c[1]); });
+    return Object.assign({}, input, extra || {}, { staffText: String(input.staffText || '').replace(/\s+$/, '') + (lines.length ? '\n' + lines.join('\n') : '') });
+  }
+
+  /*
+   * Cover search: cheapest extra cover for a shortage.
+   *  1. Shortage windows first: stretches where the lifeguards plus the DM cannot meet the rules
+   *     (uncovered slots and runs over the limit in a build without cover).
+   *  2. Candidate start/end times: slot boundaries at the edges of those windows, pool open/close
+   *     times and staff shift edges (inside the centre hours). A candidate shift must overlap a window
+   *     and last at least opts.minLen minutes.
+   *  3. Every single shift is scored (including one long shift over all windows), then combinations
+   *     of 2 up to opts.maxCovers shifts built from the most useful singles, skipping any combination
+   *     already dearer than the best clearing answer. Order of preference: fewest remaining problems,
+   *     then fewest extra hours, then fewest DM slots.
+   *  Candidates are scored with a narrow search; the answer is re-checked with the normal one.
+   *  Stops at the time limit and keeps the best found.
+   */
+  // Scores every candidate (single shifts, then combinations up to the cap) and returns all of them.
+  // pointMode 'easy' uses only pool open/close times and staff shift edges as start/end times.
+  function searchCover(input, opts, deadline, pointMode) {
+    var base = run(Object.assign({}, input, { beamWidth: opts.beam }));
+    var ctx0 = base.ctx, slots0 = ctx0.slots;
+    var cOpen = parseTime(input.centreOpen), cClose = parseTime(input.centreClose);
+    var bounds = slots0.map(function (s) { return s.start; }).concat([slots0[slots0.length - 1].end])
+      .filter(function (x) { return x >= cOpen && x <= cClose; });
+    var windows = problemWindows(base);
+    var raw = [];
+    if (pointMode !== 'easy') windows.forEach(function (w) { raw.push(w[0], w[1]); });
+    ctx0.mpSegs.concat(ctx0.tpWins).forEach(function (w) { raw.push(w[0], w[1]); });
+    ctx0.people.forEach(function (p) { raw.push(p.start, p.end); });
+    var pts = {};
+    raw.forEach(function (x) {
+      var lo = null, hi = null;
+      bounds.forEach(function (y) { if (y <= x) lo = y; if (hi === null && y >= x) hi = y; });
+      if (pointMode === 'easy') { if (hi !== null) pts[hi] = 1; return; }   // a real start/end time, rounded to a slot
+      if (lo !== null) pts[lo] = 1;
+      if (hi !== null) pts[hi] = 1;
+    });
+    pts = Object.keys(pts).map(Number).sort(function (x, y) { return x - y; });
+
+    var timedOut = false, evals = 0, all = [];
+    var hoursOf = function (cv) { return cv.reduce(function (h, c) { return h + (c[1] - c[0]); }, 0) / 60; };
+    function score(covers) {
+      if (Date.now() > deadline) { timedOut = true; return null; }
+      evals++;
+      var r = run(Object.assign({}, withCovers(input, covers), { beamWidth: opts.beam }));
+      var sc = { covers: covers, prob: problemScore(r), hours: hoursOf(covers), dm: r.flags.summary.dmSlots };
+      all.push(sc);
+      return sc;
+    }
+    var bestClearHours = Infinity;
+    // BASELINE FIRST: cover may only fill what the no-cover baseline (same DM rules) leaves uncovered
+    // or in breach, so every candidate span lies inside one of its problem windows. The minimum
+    // shift length is applied afterwards as visible padding (see polishCover).
+    var insideWin = function (c) { return windows.some(function (w) { return w[0] <= c[0] && c[1] <= w[1]; }); };
+    var singles = [];
+    for (var i = 0; i < pts.length; i++) for (var j = i + 1; j < pts.length; j++) {
+      var c = [pts[i], pts[j]];
+      if (insideWin(c)) singles.push(c);
+    }
+    var scored = [];
+    for (var k = 0; k < singles.length && !timedOut; k++) {
+      var sc = score([singles[k]]);
+      if (!sc) break;
+      scored.push(sc);
+      if (!sc.prob) bestClearHours = Math.min(bestClearHours, sc.hours);
+    }
+    scored.sort(function (x, y) { return (x.prob - y.prob) || (x.hours - y.hours); });
+    var top = scored.slice(0, 10).map(function (x) { return x.covers[0]; });
+    var level = top.map(function (c) { return [c]; });
+    for (var n = 2; n <= opts.maxCovers && !timedOut && top.length > 1; n++) {
+      var nextLevel = [];
+      for (var a2 = 0; a2 < level.length && !timedOut; a2++) {
+        for (var b2 = 0; b2 < top.length && !timedOut; b2++) {
+          if (top.indexOf(top[b2]) <= top.indexOf(level[a2][level[a2].length - 1])) continue;   // each combination once
+          var combo = level[a2].concat([top[b2]]);
+          if (hoursOf(combo) >= bestClearHours) continue;                 // already dearer than a clearing answer
+          var sc2 = score(combo);
+          if (!sc2) break;
+          if (!sc2.prob) bestClearHours = Math.min(bestClearHours, sc2.hours);
+          nextLevel.push(sc2);
+        }
+      }
+      nextLevel.sort(function (x, y) { return (x.prob - y.prob) || (x.hours - y.hours); });
+      level = nextLevel.slice(0, 6).map(function (x) { return x.covers; });
+    }
+    return { all: all, base: base, windows: windows, timedOut: timedOut, evals: evals };
+  }
+
+  /*
+   * PRUNE + PAD + WHY NEEDED for a chosen set of cover spans:
+   *  1. remove any shift, then trim each end slot by slot (binary search), keeping every change that
+   *     still leaves zero uncovered slots and zero hard-rule breaches; repeat until nothing changes;
+   *  2. pad shifts shorter than the minimum cover shift, at the end that overlaps other cover least
+   *     ("bought X h to cover Y h needed");
+   *  3. for each shift, list the slots it alone fills (re-run without it); a shift that fills nothing
+   *     is removed.
+   */
+  function polishCover(input, covers, opts, deadline) {
+    var base = run(Object.assign({}, input, { beamWidth: opts.beam }));
+    var slots0 = base.ctx.slots, cOpen = parseTime(input.centreOpen), cClose = parseTime(input.centreClose);
+    var bounds = slots0.map(function (s) { return s.start; }).concat([slots0[slots0.length - 1].end])
+      .filter(function (x) { return x >= cOpen && x <= cClose; });
+    var cache = {};
+    function clears(cv) {
+      var key = JSON.stringify(cv);
+      if (key in cache) return cache[key];
+      if (Date.now() > deadline) return false;      // out of time: keep what we have
+      return (cache[key] = problemScore(run(Object.assign({}, withCovers(input, cv), { beamWidth: opts.beam }))) === 0);
+    }
+    var cv = covers.map(function (c) { return c.slice(); }).sort(function (a, b) { return a[0] - b[0]; });
+    if (!clears(cv)) return { covers: cv, needed: cv.map(function (c) { return c.slice(); }), pruned: false, why: [] };
+    var changed = true;
+    while (changed && Date.now() < deadline) {
+      changed = false;
+      for (var i = 0; i < cv.length; i++) {                   // remove a whole shift
+        var without = cv.slice(0, i).concat(cv.slice(i + 1));
+        if (clears(without)) { cv = without; i--; changed = true; }
+      }
+      for (var k = 0; k < cv.length; k++) {
+        for (var side = 0; side < 2; side++) {                // trim the start, then the end
+          var idx = bounds.filter(function (b) { return b > cv[k][0] && b < cv[k][1]; });
+          if (side === 1) idx.reverse();
+          var lo = 0, hi = idx.length;                         // number of slots trimmed: binary search
+          while (lo < hi) {
+            var mid = Math.ceil((lo + hi) / 2), c2 = cv.map(function (c) { return c.slice(); });
+            c2[k][side] = idx[mid - 1];
+            if (clears(c2)) lo = mid; else hi = mid - 1;
+          }
+          if (lo > 0) { cv[k][side] = idx[lo - 1]; changed = true; }
+        }
+      }
+    }
+    var needed = cv.map(function (c) { return c.slice(); });
+    // pad to the minimum cover shift, at the end that clashes least with other cover shifts
+    var overlapWith = function (a, b, j) { return cv.reduce(function (m, c, q) { return q === j ? m : m + Math.max(0, Math.min(b, c[1]) - Math.max(a, c[0])); }, 0); };
+    var snapUp = function (x) { for (var q = 0; q < bounds.length; q++) if (bounds[q] >= x) return bounds[q]; return bounds[bounds.length - 1]; };
+    var snapDown = function (x) { var b0 = bounds[0]; bounds.forEach(function (y) { if (y <= x) b0 = y; }); return b0; };
+    cv.forEach(function (c, j) {
+      var short = opts.minLen - (c[1] - c[0]);
+      if (short <= 0) return;
+      var endPad = [c[1], snapUp(Math.min(cClose, c[1] + short))], startPad = [snapDown(Math.max(cOpen, c[0] - short)), c[0]];
+      var endFits = endPad[1] - endPad[0] >= short, startFits = startPad[1] - startPad[0] >= short;
+      var useEnd = endFits && (!startFits || overlapWith(endPad[0], endPad[1], j) <= overlapWith(startPad[0], startPad[1], j));
+      if (useEnd) c[1] = endPad[1]; else if (startFits) c[0] = startPad[0];
+      else { c[1] = snapUp(Math.min(cClose, c[1] + short)); c[0] = snapDown(Math.max(cOpen, c[1] - opts.minLen)); }
+    });
+    // why needed: what goes wrong without each shift (with the others kept)
+    var why = [], keep = [];
+    cv.forEach(function (c, j) {
+      var others = cv.filter(function (x, q) { return q !== j; });
+      var r = run(Object.assign({}, withCovers(input, others), { beamWidth: opts.beam }));
+      var txt = whyText(r, c);
+      if (txt) { keep.push(c); why.push(txt); }
+    });
+    if (keep.length < cv.length) { needed = needed.filter(function (n, j) { return keep.indexOf(cv[j]) >= 0; }); cv = keep; }
+    return { covers: cv, needed: needed, pruned: true, why: why };
+  }
+  // What breaks in result r (a run without one cover shift), described for that shift.
+  function whyText(r, c) {
+    var parts = [], slots = r.ctx.slots, byPos = {};
+    r.flags.uncoveredBySlot.forEach(function (m, t) { m.forEach(function (pos) { (byPos[pos] = byPos[pos] || []).push(t); }); });
+    Object.keys(byPos).sort().forEach(function (pos) {
+      groupRanges(byPos[pos]).forEach(function (g) { parts.push({ need: pos + ' ' + range(slots, g[0], g[1]), what: pos + ' is uncovered' }); });
+    });
+    r.ctx.people.forEach(function (p, i) {
+      var run0 = 0, st = -1;
+      r.labels[i].forEach(function (l, t) {
+        if (isPool(l)) { if (!run0) st = t; run0 += slots[t].len; }
+        if ((!isPool(l) || t === slots.length - 1) && run0 > p.maxRun) {
+          var e = isPool(l) ? t : t - 1;
+          parts.push({ need: 'relieving ' + p.id + ' (run ' + range(slots, st, e) + ')', what: p.id + ' runs ' + run0 + ' min' });
+        }
+        if (!isPool(l)) run0 = 0;
+      });
+    });
+    if (!parts.length) return '';
+    return 'needed for ' + parts.map(function (x) { return x.need; }).join(', ') + '; without it ' +
+      parts.map(function (x) { return x.what; }).filter(function (x, q, a) { return a.indexOf(x) === q; }).join(', ');
+  }
+  // Best candidate by a key (clearing ones first); null if nothing was scored.
+  function pick(all, key) {
+    var best = null;
+    all.forEach(function (x) {
+      if (!best) { best = x; return; }
+      var kx = [x.prob].concat(key(x)), kb = [best.prob].concat(key(best));
+      for (var i = 0; i < kx.length; i++) { if (kx[i] < kb[i]) { best = x; return; } if (kx[i] > kb[i]) return; }
+    });
+    return best;
+  }
+  function finishCover(input, best, opts) {
+    var final = run(withCovers(input, best.covers));     // re-check with the normal search
+    var runs = dmRuns(final), lgLongest = 0;
+    final.ctx.people.forEach(function (p, i) {
+      if (p.dm) return;
+      var run0 = 0;
+      final.labels[i].forEach(function (l, t) { run0 = isPool(l) ? run0 + final.ctx.slots[t].len : 0; lgLongest = Math.max(lgLongest, run0); });
+    });
+    return {
+      covers: best.covers.map(function (c) { return { start: c[0], end: c[1] }; }),
+      hours: best.covers.reduce(function (h, c) { return h + (c[1] - c[0]); }, 0) / 60,
+      people: best.covers.length, dmSlots: final.flags.summary.dmSlots,
+      dmTotal: runs.reduce(function (m, r) { return m + r.min; }, 0), dmLongest: runs.reduce(function (m, r) { return Math.max(m, r.min); }, 0),
+      lgLongest: lgLongest, dmRuns: runs,
+      clears: problemScore(final) === 0, uncovered: final.flags.uncovered.length, breaches: final.flags.breaches.length,
+      capReached: best.covers.length >= opts.maxCovers, emergencyDM: !!input.emergencyDM, dmHeavy: !!input.dmHeavy,
+      result: final
+    };
+  }
+  // The DM's actual runs (start, end, minutes) in a result.
+  function dmRuns(r) {
+    var out = [];
+    r.ctx.people.forEach(function (p, i) {
+      if (!p.dm) return;
+      var run0 = null;
+      r.labels[i].forEach(function (l, t) {
+        if (isPool(l)) { if (!run0) out.push(run0 = { id: p.id, start: r.ctx.slots[t].start, end: 0, min: 0 }); run0.end = r.ctx.slots[t].end; run0.min += r.ctx.slots[t].len; }
+        else run0 = null;
+      });
+    });
+    return out;
+  }
+  // Uncovered position-hours in a result (before any cover).
+  function uncoveredHours(r) {
+    var m = 0;
+    r.flags.uncoveredBySlot.forEach(function (x, t) { m += x.length * r.ctx.slots[t].len; });
+    return m / 60;
+  }
+
+  /*
+   * COVER OPTION MENU (shown when there is a shortage). Every option listed clears every uncovered
+   * slot and 90-minute breach (if nothing clears, the best partial answer is shown and flagged):
+   *   none      No cover (DM only): what stays uncovered with no extra staff (emergency DM rules).
+   *   normal    Fewest cover hours, normal DM rules.
+   *   emergency Fewest cover hours, emergency DM rules (never more hours than 'normal').
+   *   people    Fewest people called in (fewest cover shifts, then fewest hours), normal DM rules.
+   *   easy      Easiest to staff: fewest shifts, each starting and ending at a pool open/close time or
+   *             a staff shift edge (one phone call each), normal DM rules.
+   *   dmHeavy   DM-heavy: emergency rules, the DM poolside as long as the rules allow, lowest cover hours.
+   * Options identical to an earlier one (same cover shifts and DM runs) are merged.
+   */
+  function coverOptions(input, opts) {
+    opts = Object.assign({ minLen: 120, maxCovers: 3, timeLimit: 2000, beam: 30 }, opts || {});
+    opts.maxCovers = Math.max(1, Math.min(5, opts.maxCovers | 0 || 3));
+    var t0 = Date.now(), base = run(input), sh = shortage(base.ctx, base.flags);
+    if (!sh.any) return { needed: false, shortage: sh, ms: Date.now() - t0 };
+    var T = opts.timeLimit, timedOut = false;
+    var inN = Object.assign({}, input, { emergencyDM: false }), inE = Object.assign({}, input, { emergencyDM: true });
+    var inH = Object.assign({}, inE, { dmHeavy: true });
+    var sN = searchCover(inN, opts, t0 + T * 0.25);
+    var sE = searchCover(inE, opts, t0 + T * 0.40);
+    var sY = searchCover(inN, opts, t0 + T * 0.55, 'easy');
+    var sH = searchCover(inH, opts, t0 + T * 0.70);
+    // every option is pruned, padded and explained the same way (identical inputs share the work)
+    var memo = {};
+    var make = function (inX, picked) {
+      var covers = (picked && picked.covers || []).map(function (c) { return c.start != null ? [c.start, c.end] : c.slice(); });
+      var key = JSON.stringify([!!inX.emergencyDM, !!inX.dmHeavy, covers]);
+      if (memo[key]) return memo[key];
+      var pol = polishCover(inX, covers, opts, t0 + T);
+      var fin = finishCover(inX, { covers: pol.covers }, opts);
+      fin.why = pol.why;
+      fin.neededSpans = pol.needed;
+      fin.neededHours = pol.needed.reduce(function (h, c) { return h + (c[1] - c[0]); }, 0) / 60;
+      fin.hoursCheck = 'bought ' + fin.hours + ' h, needed ' + fin.neededHours + ' h' + (fin.hours > fin.neededHours
+        ? ' (the minimum cover shift of ' + opts.minLen + ' min adds ' + (fin.hours - fin.neededHours) + ' h: bought ' + fin.hours + ' h to cover ' + fin.neededHours + ' h needed)'
+        : ' (no minimum-shift padding)');
+      return (memo[key] = fin);
+    };
+    [sN, sE, sY, sH].forEach(function (x) { if (x.timedOut) timedOut = true; });
+    var byHours = function (x) { return [x.hours, x.covers.length, x.dm]; };
+    var byPeople = function (x) { return [x.covers.length, x.hours, x.dm]; };
+    var normal = make(inN, pick(sN.all, byHours));
+    // emergency: own search, normal's shifts, or no cover at all under emergency rules - cheapest clearing one
+    var eCands = sE.all.concat([{ covers: normal.covers.map(function (c) { return [c.start, c.end]; }), prob: normal.clears ? 0 : 1 }]);
+    eCands.forEach(function (x) { if (x.hours == null) x.hours = x.covers.reduce(function (h, c) { return h + (c[1] - c[0]); }, 0) / 60; if (x.dm == null) x.dm = 0; });
+    var emergency = make(inE, pick(eCands, byHours));
+    if (!emergency.clears || emergency.hours > normal.hours) emergency = make(inE, normal);   // never more hours than normal
+    var people = make(inN, pick(sN.all.concat(sY.all), byPeople));
+    var easy = make(inN, pick(sY.all, byPeople));
+    var heavy = make(inH, pick(sH.all, byHours));
+    if (heavy.clears && heavy.hours > normal.hours) { var h2 = make(inH, normal); if (h2.clears) heavy = h2; }
+    var none = run(inE);
+
+    var list = [
+      { key: 'normal', label: 'Fewest cover hours (normal DM rules)', o: normal },
+      { key: 'emergency', label: 'Fewest cover hours (emergency DM rules)', o: emergency },
+      { key: 'people', label: 'Fewest people called in', o: people },
+      { key: 'easy', label: 'Easiest to staff', o: easy },
+      { key: 'dmHeavy', label: 'DM-heavy', o: heavy }
+    ];
+    var minH = normal.hours, merged = [], shown = [];
+    var sig = function (o) { return JSON.stringify([o.covers, o.dmRuns.map(function (r) { return [r.start, r.end]; })]); };
+    list.forEach(function (it) {
+      var o = it.o;
+      if (!o.clears) { merged.push(it.label + ' (dropped: does not clear every rule)'); return; }
+      var same = shown.filter(function (x) { return sig(x.o) === sig(o); })[0];
+      if (same) { merged.push(it.label + ' = ' + same.label + (it.key === 'emergency' ? ' (same hours: ' + whyNoSaving(o) + ')' : '')); return; }
+      // one-line trade-off
+      var extra = o.hours - minH, t;
+      if (it.key === 'normal') t = 'fewest extra hours with normal DM runs (max 90 min)';
+      else if (it.key === 'emergency') t = o.hours < minH ? 'fewer hours: the DM does runs of up to 120 min'
+        : 'same hours as normal rules: ' + whyNoSaving(o);
+      else if (it.key === 'people') t = o.people < normal.people ? 'fewer calls (' + o.people + '), ' + (extra > 0 ? 'more hours (+' + extra + ' h)' : 'same hours')
+        : (extra > 0 ? 'more hours (+' + extra + ' h) for the same number of calls' : 'same hours and calls as the fewest-hours answer');
+      else if (it.key === 'easy') t = 'one call per shift, start and end at a pool time or shift edge' + (extra > 0 ? '; more hours (+' + extra + ' h)' : '');
+      else t = 'DM poolside ' + o.dmTotal + ' min (as much as the rules allow)' + (extra > 0 ? '; more hours (+' + extra + ' h)' : extra < 0 ? '; fewer hours' : '');
+      shown.push({ key: it.key, label: it.label, o: o, tradeoff: t });
+    });
+    var anyClear = shown.length > 0;
+    if (!anyClear) shown.push({ key: 'normal', label: 'Best partial (does not clear everything)', o: normal, tradeoff: 'no option clears the shortage within ' + opts.maxCovers + ' cover shifts' });
+    var minPeople = shown.reduce(function (m, x) { return Math.min(m, x.o.people); }, Infinity);
+    return {
+      needed: true, shortage: sh, none: { result: none, uncoveredHours: uncoveredHours(none), items: shortage(none.ctx, none.flags).items },
+      hoursUncoveredBefore: uncoveredHours(base), options: shown, merged: merged, anyClear: anyClear,
+      minPeople: minPeople, severalNeeded: anyClear && minPeople > 1,
+      // kept for earlier callers: A = fewest hours normal, B = fewest hours emergency
+      A: Object.assign({}, normal, { timedOut: timedOut }), B: Object.assign({}, emergency, { timedOut: timedOut }),
+      timedOut: timedOut, ms: Date.now() - t0
+    };
+  }
+  // Why emergency rules give no saving (same hours as normal rules).
+  function whyNoSaving(o) {
+    if (!o.dmRuns.some(function (r) { return r.min > 90; })) return 'the DM never needs a run over 90 min, so 2-hour runs save nothing';
+    return 'longer DM runs do not remove the need for the same cover shifts (the DM still needs a slot off after each run)';
+  }
+
+  // Both styles, for the two tabs.
+  function runBoth(input) {
+    return { smooth: run(Object.assign({}, input, { style: 'smooth' })), lean: run(Object.assign({}, input, { style: 'lean' })) };
+  }
+
+  return {
+    run: run, runBoth: runBoth, shortage: shortage, coverOptions: coverOptions, withCovers: withCovers, problemWindows: problemWindows, STYLES: STYLES, build: build, solve: solve, label: label, analyse: analyse, refresh: refresh, nobodyOffAt: nobodyOffAt,
+    setShift: setShift, renamePerson: renamePerson, setFlags: setFlags, addPerson: addPerson, removePerson: removePerson,
+    textMatrix: textMatrix, parseTime: parseTime, fmt: fmt, isPool: isPool, W: W
+  };
+})();
+if (typeof module !== 'undefined') module.exports = Engine;
+/* ===== ENGINE END ===== */
+
+/* ======================= Page (UI) ======================= */
+(function () {
+  'use strict';
+  if (typeof document === 'undefined') return;
+
+  var $ = function (id) { return document.getElementById(id); };
+  var fmt = Engine.fmt;
+
+  // Day presets only prefill the fields; everything stays editable. TP windows start empty.
+  var DAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];   // JS getDay() order
+  var WEEKDAY_PRESET = { centreOpen: '05:00', centreClose: '22:30', mpWindows: '05:15-21:30' };
+  var PRESETS = {
+    monday: WEEKDAY_PRESET, tuesday: WEEKDAY_PRESET, wednesday: WEEKDAY_PRESET, thursday: WEEKDAY_PRESET, friday: WEEKDAY_PRESET,
+    saturday: { centreOpen: '06:00', centreClose: '20:30', mpWindows: '06:00-19:30' },
+    sunday:   { centreOpen: '07:30', centreClose: '20:30', mpWindows: '08:00-19:30' }
+  };
+  // The only fields a saved default may hold. Staff names and shifts are never stored.
+  var DEFAULT_FIELDS = ['centreOpen', 'centreClose', 'mpWindows', 'tpWindows', 'woSessions',
+                        'parties', 'partyLen', 'mpPartyClose', 'mpReopen', 'partyM'];
+  var BUILT_IN_EXTRA = { tpWindows: '', woSessions: '', parties: '', partyLen: '60', mpPartyClose: '', mpReopen: '', partyM: '3' };
+  var STORE_KEY = 'lifeguardMatrix.dayDefaults.';
+
+  function builtInDefaults(day) {
+    var o = {};
+    DEFAULT_FIELDS.forEach(function (f) { o[f] = f in PRESETS[day] ? PRESETS[day][f] : BUILT_IN_EXTRA[f]; });
+    return o;
+  }
+  // localStorage may be missing or blocked (private window, file:// rules): the page works without it.
+  function savedDefaults(day) {
+    try {
+      var raw = window.localStorage.getItem(STORE_KEY + day);
+      var o = raw ? JSON.parse(raw) : null;
+      if (!o || typeof o !== 'object') return null;
+      var clean = {};
+      DEFAULT_FIELDS.forEach(function (f) { if (typeof o[f] === 'string') clean[f] = o[f]; });
+      return clean;
+    } catch (e) { return null; }
+  }
+  function applyDay(day) {
+    var o = builtInDefaults(day), saved = savedDefaults(day);
+    if (saved) Object.keys(saved).forEach(function (f) { o[f] = saved[f]; });
+    DEFAULT_FIELDS.forEach(function (f) { $(f).value = o[f]; });
+    syncPartyBox();
+  }
+
+  // The page opens with the TEST DAY loaded as an example.
+  var EXAMPLE = {
+    dayType: 'saturday', centreOpen: '06:00', centreClose: '20:30', mpWindows: '06:30-13:00, 17:30-19:30',
+    tpWindows: '08:15-18:00', woSessions: '', parties: '14:00, 15:00, 16:00', partyLen: '60',
+    mpPartyClose: '13:00', mpReopen: '17:30', partyM: '3', leaversInto20: false,
+    staffText: 'DM, 06:00, 20:30\nL1, 06:00, 16:00\nL2, 08:15, 16:15\nL3, 09:30, 16:00\nL4, 13:00, 18:00\nL5, 14:00, 20:30\nL6, 14:00, 20:30'
+  };
+  var FIELDS = ['dayType', 'centreOpen', 'centreClose', 'mpWindows', 'tpWindows', 'woSessions', 'parties',
+                'partyLen', 'mpPartyClose', 'mpReopen', 'partyM', 'staffText'];
+
+  var COLOURS = { m: '#9bc2e6', t: '#a9d08e', brk: '#ffff00', task: '#ff6b6b', eost: '#f8a35a', room: '#b7c9a8', absent: '#d9d9d9', unc: '#e00000', hdr: '#7b0000' };
+
+  // tabs: { smooth: tabState, lean: tabState }; state = the selected tab's
+  // { ctx, labels, flags, errors, edited: [per person: {t: true}] }. Edits, copy and print use `state`.
+  var tabs = null, activeStyle = 'smooth', state = null, buildCounter = 0;
+
+  function cls(l) {
+    if (l == null) return 'c-absent';
+    if (/^M\d$/.test(l)) return 'c-m';
+    if (l === 'T1') return 'c-t';
+    if (l === 'break') return 'c-brk';
+    if (l === 'ISU' || l === 'ISD') return 'c-task';
+    if (l === 'EOST') return 'c-eost';
+    if (l === 'R4/5' || l === 'R6') return 'c-room';
+    return 'c-blank';
+  }
+  var CLS_COLOUR = { 'c-m': COLOURS.m, 'c-t': COLOURS.t, 'c-brk': COLOURS.brk, 'c-task': COLOURS.task, 'c-eost': COLOURS.eost,
+                     'c-room': COLOURS.room, 'c-absent': COLOURS.absent, 'c-blank': '#ffffff' };
+  function esc(s) { return String(s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
+
+  function readInputs() {
+    var o = {};
+    FIELDS.forEach(function (f) { o[f] = $(f).value; });
+    o.leaversInto20 = $('leaversInto20').checked;
+    o.emergencyDM = $('emergencyDM').checked;
+    o.coverMin = $('coverMin').value;
+    o.coverMax = $('coverMax').value;
+    return o;
+  }
+  function writeInputs(o) {
+    FIELDS.forEach(function (f) { if (o[f] != null) $(f).value = o[f]; });
+    if (o.leaversInto20 != null) $('leaversInto20').checked = !!o.leaversInto20;
+    if (o.emergencyDM != null) $('emergencyDM').checked = !!o.emergencyDM;
+    syncPartyBox();
+  }
+  function syncPartyBox() { var d = $('dayType').value; $('partyBox').disabled = !(d === 'saturday' || d === 'sunday'); }
+
+  // Keep the staff paste box in step with in-place edits, so "Build matrix" uses the current staff.
+  function syncStaffText() {
+    $('staffText').value = state.ctx.people.map(function (p) {
+      var name = p.id + (p.dm && p.id.toUpperCase() !== 'DM' ? ' DM' : '') + (p.wo ? ' (WO)' : '');
+      return name + ', ' + fmt(p.start) + ', ' + fmt(p.end);
+    }).join('\n');
+  }
+
+  function renderKey() {
+    var items = [['M1', 'Main Pool'], ['T1', 'Teaching Pool'], ['break', 'Break'], ['ISU', 'Inflatable set up'], ['ISD', 'Inflatable set down'],
+                 ['EOST', 'End of shift task'], ['R4/5', 'Room set up/down'], ['R6', 'Room set up/down'], ['', 'Off (general cleaning)']];
+    $('key').innerHTML = '<b>Key:</b> ' + items.map(function (it) {
+      return '<span><span class="sw ' + cls(it[0]) + '">' + (esc(it[0]) || '&nbsp;') + '</span>' + it[1] + '</span>';
+    }).join('') + '<span><span class="sw c-unc">M1</span>UNCOVERED</span>' +
+      '<span><span class="sw c-m">M1<sup class="xmark">+</sup></span>Outside listed shift (extra hours)</span>';
+  }
+
+  // Builds the matrix table. inline=true: plain text + inline colours (for pasting into Excel).
+  function tableHTML(inline) {
+    var ctx = state.ctx, L = state.labels, f = state.flags, slots = ctx.slots;
+    var st = function (bg, extra) { return inline ? ' style="background:' + bg + ';border:1px solid #888;text-align:center;' + (extra || '') + '"' : ''; };
+    var hdr = inline ? ' style="background:' + COLOURS.hdr + ';color:#ffffff;font-weight:bold;border:1px solid #888;text-align:center"' : '';
+    var h = '<table class="matrix"><thead><tr><th' + hdr + ' rowspan="2">Staff</th><th' + hdr + ' rowspan="2">Shift</th>';
+    // hours header: one cell per hour spanning its slots
+    for (var i = 0; i < slots.length;) {
+      var hr = Math.floor(slots[i].start / 60), j = i;
+      while (j < slots.length && Math.floor(slots[j].start / 60) === hr) j++;
+      h += '<th' + hdr + ' colspan="' + (j - i) + '">' + (hr < 10 ? '0' : '') + hr + '</th>';
+      i = j;
+    }
+    h += '</tr><tr>' + slots.map(function (s) { return '<th' + hdr + '>' + fmt(s.start) + '</th>'; }).join('') + '</tr></thead><tbody>';
+    ctx.people.forEach(function (p, pi) {
+      var tags = (p.dm ? ' (DM)' : '') + (p.wo ? ' (WO)' : '');
+      var shift = fmt(p.start) + '-' + fmt(p.end);
+      if (inline) {
+        h += '<tr><td' + st('#ffffff', 'text-align:left;font-weight:bold') + '>' + esc(p.id) + tags + '</td>';
+        h += '<td' + st('#ffffff', 'text-align:left') + '>' + shift + '</td>';
+      } else {
+        // Initials and shift times are editable in place (no rebuild).
+        h += '<td class="name"><input class="nm" data-p="' + pi + '" value="' + esc(p.id) + '">' +
+             '<label class="tg"><input type="checkbox" class="fdm" data-p="' + pi + '"' + (p.dm ? ' checked' : '') + '>DM</label>' +
+             '<label class="tg"><input type="checkbox" class="fwo" data-p="' + pi + '"' + (p.wo ? ' checked' : '') + '>WO</label>' +
+             '<button class="del secondary no-print" data-p="' + pi + '" title="Delete this row">&times;</button></td>';
+        h += '<td class="shift"><input class="sh" data-p="' + pi + '" value="' + shift + '"></td>';
+      }
+      L[pi].forEach(function (l, t) {
+        var inShift = p.present[t];
+        var show = inShift && l == null ? '' : l;            // inside the shift, nothing set = blank (off)
+        var c = cls(show), extra = !inShift && l ? ' extra' : '';
+        var edited = state.edited[pi] && state.edited[pi][t] ? ' edited' : '';
+        var text = show ? esc(show) : '';
+        if (extra) text += '<sup>+</sup>';
+        h += '<td class="cell ' + c + extra + edited + '" data-p="' + pi + '" data-t="' + t + '"' + st(CLS_COLOUR[c]) + '>' + text + '</td>';
+      });
+      h += '</tr>';
+    });
+    if (f.uncovered.length) {
+      h += '<tr class="unc"><td class="name"' + st('#ffffff', 'text-align:left;font-weight:bold;color:' + COLOURS.unc) + ' colspan="2">UNCOVERED</td>';
+      f.uncoveredBySlot.forEach(function (m) {
+        h += m.length ? '<td class="cell c-unc"' + st(COLOURS.unc, 'color:#ffffff;font-weight:bold') + '>' + esc(m.join(' ')) + '</td>'
+                      : '<td class="cell"' + st('#ffffff') + '></td>';
+      });
+      h += '</tr>';
+    }
+    return h + '</tbody></table>';
+  }
+
+  function renderFlags() {
+    var f = state.flags, h = '<h2>Flags</h2>';
+    function list(title, items, emptyText, plain) {
+      h += '<h3>' + title + '</h3>';
+      h += items.length ? '<ul>' + items.map(function (x) { return '<li' + (plain ? '' : ' class="bad"') + '>' + esc(x) + '</li>'; }).join('') + '</ul>'
+                        : '<div class="ok">' + emptyText + '</div>';
+    }
+    if (state.errors.length) list('Input problems', state.errors, '');
+    list('Uncovered', f.uncovered, 'None: every open pool is covered.');
+    list('90-minute breaches', f.breaches, 'None.');
+    list("Women's Only cover", f.wo, state.ctx.req.some(function (r) { return r.wo; }) ? 'T1 is a (WO) lifeguard for every W/O slot.' : 'No W/O session.');
+    list('DM on rotation', f.dm, 'DMs are off the grid.', true);
+    list('Same position twice in a row', f.samePos, 'None: everyone changes position every slot.');
+    list('Relief chain check', f.chain, 'Every slot change is a clean relief chain.');
+    list('No relief available', f.noRelief, 'None.', true);
+    list('DM covers swap', f.swaps, 'None.', true);
+    list('DM while a lifeguard is idle (exceptions)', f.dmIdle, 'None.');
+    list('Start / end of shift', f.startEnd, 'None.');
+    list('Breaks', f.breaks, 'Every shift over 5 h has its 30-min break.');
+    list('EOST', f.noEost, 'Every lifeguard has EOST in their last cell.', true);
+    list('Extra hours (cells outside listed shifts)', f.extra, 'None.');
+    h += '<h3>Per person</h3><table><tr><th>Staff</th><th>Poolside minutes</th><th>Triples</th></tr>' +
+      f.perPerson.map(function (r) { return '<tr><td>' + esc(r.id) + (r.dm ? ' (DM)' : '') + '</td><td>' + r.poolside + '</td><td>' + r.triples + '</td></tr>'; }).join('') + '</table>';
+    $('flags').innerHTML = h;
+  }
+
+  function render() {
+    $('tableWrap').innerHTML = tableHTML(false);
+    $('summary').textContent = state.flags.summary ? state.flags.summary.text : '';
+    Array.prototype.forEach.call(document.querySelectorAll('#tabs .tab'), function (b) {
+      b.classList.toggle('active', b.dataset.style === activeStyle);
+    });
+    renderFlags();
+  }
+  $('tabs').addEventListener('click', function (e) {
+    var b = e.target.closest('.tab');
+    if (!b || !tabs || !tabs[b.dataset.style]) return;
+    activeStyle = b.dataset.style;
+    state = tabs[activeStyle];
+    fillEditorOptions();
+    render();
+  });
+  // Re-check everything after an edit (labels are never regenerated here).
+  function recheck() {
+    state.flags = Engine.analyse(state.ctx, state.labels);
+    render();
+  }
+
+  function buildMatrix() {
+    // Re-reads every top field, then runs the scheduler once per style (two tabs). The selected tab
+    // is computed and shown first; the other follows straight after, so the page stays quick.
+    var inputs = readInputs(), first = activeStyle, second = first === 'smooth' ? 'lean' : 'smooth';
+    var res = Engine.run(Object.assign({}, inputs, { style: first }));
+    $('inputErrors').innerHTML = (res.errors || []).map(esc).join('<br>');
+    $('woHint').textContent = res.ctx && res.ctx.woError ? 'use 19:30-20:30 format' : '';
+    if (!res.labels) { $('tableWrap').innerHTML = ''; $('flags').innerHTML = ''; $('summary').textContent = ''; $('coverPanel').innerHTML = ''; tabs = state = null; $('status').textContent = 'Fix the inputs above.'; return; }
+    var mk = function (r) { return { ctx: r.ctx, labels: r.labels, flags: r.flags, errors: r.errors, edited: r.labels.map(function () { return {}; }) }; };
+    tabs = {};
+    tabs[first] = mk(res);
+    tabs[second] = null;
+    state = tabs[first];
+    var buildId = ++buildCounter;
+    showCover(inputs, res, buildId);
+    setTimeout(function () {
+      if (buildId !== buildCounter) return;            // a newer build started
+      tabs[second] = mk(Engine.run(Object.assign({}, inputs, { style: second })));
+      if (activeStyle === second) { state = tabs[second]; fillEditorOptions(); render(); }
+      document.querySelector('#tabs .tab[data-style="' + second + '"]').disabled = false;
+    }, 30);
+    fillEditorOptions();
+    document.querySelector('#tabs .tab[data-style="' + second + '"]').disabled = true;   // until computed
+    $('printTitle').textContent = $('dayType').options[$('dayType').selectedIndex].text;
+    render();
+    $('status').textContent = 'Built in ' + res.ms + ' ms. Click any cell to change it; edit initials and shift times in place. Flags update after each edit.';
+  }
+
+  // SHORTAGE + COVER NEEDED panel (under the matrix). The search runs after the build is shown.
+  var lastCover = null;
+  function showCover(inputs, res, buildId) {
+    var sh = Engine.shortage(res.ctx, res.flags), panel = $('coverPanel');
+    if (!sh.any) { panel.innerHTML = '<h2>Cover needed</h2><div class="ok">Nothing needed: every open pool is covered and no hard rule breaks.</div>'; lastCover = null; return; }
+    panel.innerHTML = '<h2>Shortage</h2><ul>' + sh.items.map(function (x) { return '<li class="bad">' + esc(x) + '</li>'; }).join('') +
+      '</ul><h2>Cover needed</h2><div>Searching for the cheapest extra cover...</div>';
+    setTimeout(function () {
+      if (buildId !== buildCounter) return;
+      var min = Math.max(30, parseInt(inputs.coverMin, 10) || 120);
+      var cap = Math.max(1, Math.min(5, parseInt(inputs.coverMax, 10) || 3));
+      var o = Engine.coverOptions(Object.assign({}, inputs, { style: activeStyle }), { minLen: min, maxCovers: cap, timeLimit: 2000 });
+      if (buildId !== buildCounter) return;
+      lastCover = o;
+      var h = '<h2>Shortage</h2><ul>' + sh.items.map(function (x) { return '<li class="bad">' + esc(x) + '</li>'; }).join('') + '</ul><h2>Cover needed</h2>';
+      if (o.timedOut) h += '<div class="bad">Search stopped at the 2-second limit: best options found so far are shown.</div>';
+      if (!o.anyClear) h += '<div class="bad">No option clears the shortage within ' + cap + ' cover shifts. Best partial option shown. Pools are not closed automatically.</div>';
+      if (o.severalNeeded) h += '<div class="bad">This shortage needs several cover people: at least ' + o.minPeople + '.</div>';
+      h += '<div>Hours uncovered before cover: ' + o.hoursUncoveredBefore + ' h</div>';
+      h += '<table class="opts"><tr><th>Option</th><th>Cover shifts</th><th>Extra hours</th><th>People</th><th>DM poolside / longest run</th><th>Longest lifeguard run</th><th>Trade-off</th><th></th></tr>';
+      h += '<tr><td><b>No cover (DM only)</b></td><td colspan="6">' + (o.none.items.length ? esc(o.none.items.join('; ')) : 'nothing uncovered') + '</td><td></td></tr>';
+      o.options.forEach(function (x, i) {
+        var c = x.o;
+        h += '<tr><td><b>' + esc(x.label) + '</b></td><td>' +
+          (c.covers.length ? c.covers.map(function (cv, k) { return 'COVER ' + (k + 1) + ' ' + fmt(cv.start) + '-' + fmt(cv.end); }).join(', ') : 'none') + '</td>' +
+          '<td>' + c.hours + '</td><td>' + c.people + '</td><td>' + c.dmTotal + ' min / ' + c.dmLongest + ' min</td><td>' + c.lgLongest + ' min</td>' +
+          '<td>' + esc(x.tradeoff) + (c.capReached ? ' <span class="bad">cap reached, try raising it</span>' : '') + '</td>' +
+          '<td><button class="secondary applyCover" data-opt="' + i + '"' + (c.covers.length ? '' : ' disabled') + '>Apply</button></td></tr>';
+        h += '<tr><td></td><td colspan="7" class="hint">' + c.covers.map(function (cv, k) {
+          return 'COVER ' + (k + 1) + ' ' + fmt(cv.start) + '-' + fmt(cv.end) + ': ' + esc(c.why[k] || '');
+        }).join('<br>') + (c.covers.length ? '<br>' : '') + 'Hours check: ' + esc(c.hoursCheck || '') + '</td></tr>';
+      });
+      h += '</table>';
+      if (o.merged.length) h += '<div class="hint">Merged or dropped: ' + esc(o.merged.join('; ')) + '</div>';
+      panel.innerHTML = h;
+    }, 50);
+  }
+  // Apply an option: add its COVER rows (to the staff box) and rebuild. Option B turns emergency mode on.
+  $('coverPanel').addEventListener('click', function (e) {
+    var b = e.target.closest('button.applyCover');
+    if (!b || !lastCover) return;
+    var x = lastCover.options[+b.dataset.opt].o;
+    var next = Engine.withCovers(readInputs(), x.covers.map(function (c) { return [c.start, c.end]; }));
+    $('staffText').value = next.staffText;
+    $('emergencyDM').checked = !!x.emergencyDM;   // emergency-rule options switch emergency mode on
+    $('status').textContent = 'Building...';
+    setTimeout(buildMatrix, 10);
+  });
+
+  // Click-a-cell editing (any cell, inside or outside the listed shift)
+  var editor = $('editor');
+  function fillEditorOptions() {
+    var opts = [''];
+    for (var k = 1; k <= Math.max(3, state.ctx.partyM); k++) opts.push('M' + k);
+    opts = opts.concat(['T1', 'break', 'ISU', 'ISD', 'EOST', 'R4/5', 'R6']);
+    editor.innerHTML = '';
+    opts.forEach(function (o) { var op = document.createElement('option'); op.value = o; op.textContent = o || '(blank)'; editor.appendChild(op); });
+  }
+  var editing = null;
+  $('tableWrap').addEventListener('click', function (e) {
+    var del = e.target.closest('button.del');
+    if (del && state) {
+      var i = +del.dataset.p, p = state.ctx.people[i];
+      if (!window.confirm('Delete ' + p.id + ' (' + fmt(p.start) + '-' + fmt(p.end) + ') from the matrix?')) return;
+      Engine.removePerson(state.ctx, state.labels, i);
+      state.edited.splice(i, 1);
+      syncStaffText();
+      recheck();
+      return;
+    }
+    var td = e.target.closest('td.cell');
+    if (!td || !state || td.dataset.p == null) return;
+    editing = { p: +td.dataset.p, t: +td.dataset.t };
+    var r = td.getBoundingClientRect();
+    editor.style.left = (r.left + window.scrollX) + 'px';
+    editor.style.top = (r.bottom + window.scrollY) + 'px';
+    editor.value = state.labels[editing.p][editing.t] || '';
+    editor.style.display = 'block';
+    editor.focus();
+  });
+  editor.addEventListener('change', function () {
+    if (!editing) return;
+    var p = state.ctx.people[editing.p], v = editor.value;
+    // outside the listed shift, blank means "not working" again
+    state.labels[editing.p][editing.t] = (v === '' && !p.present[editing.t]) ? null : v;
+    state.edited[editing.p][editing.t] = true;
+    editor.style.display = 'none'; editing = null;
+    recheck();
+  });
+  editor.addEventListener('blur', function () { editor.style.display = 'none'; editing = null; });
+
+  // In-place staff edits: initials (label only) and shift times (markers + flags, cells kept).
+  $('tableWrap').addEventListener('change', function (e) {
+    if (!state) return;
+    var inp = e.target, i = +inp.dataset.p;
+    if (inp.classList.contains('fdm') || inp.classList.contains('fwo')) {
+      // DM / (WO) toggles: same meaning as "DM" and "(WO)" in the paste box; flags update, no rebuild.
+      var pp = state.ctx.people[i];
+      Engine.setFlags(state.ctx, i, inp.classList.contains('fdm') ? inp.checked : pp.dm, inp.classList.contains('fwo') ? inp.checked : pp.wo);
+    } else if (inp.classList.contains('nm')) {
+      var id = inp.value.trim().toUpperCase();
+      if (!id) { inp.value = state.ctx.people[i].id; return; }
+      Engine.renamePerson(state.ctx, i, id);
+    } else if (inp.classList.contains('sh')) {
+      var bits = inp.value.split(/\s*(?:-|–|to)\s*/i);
+      var a = Engine.parseTime(bits[0]), b = Engine.parseTime(bits[1]);
+      if (bits.length !== 2 || a == null || b == null || b <= a) {
+        $('status').textContent = 'Shift must be start-end, e.g. 08:15-16:15.';
+        inp.value = fmt(state.ctx.people[i].start) + '-' + fmt(state.ctx.people[i].end);
+        return;
+      }
+      Engine.setShift(state.ctx, i, a, b);
+    } else return;
+    syncStaffText();
+    recheck();
+  });
+  $('addRow').addEventListener('click', function () {
+    if (!state) return;
+    var c = state.ctx;
+    Engine.addPerson(c, state.labels, { id: 'NEW', start: c.slots[0].start, end: c.slots[c.slots.length - 1].end });
+    state.edited.push({});
+    syncStaffText();
+    recheck();
+    var inputs = document.querySelectorAll('input.nm');
+    if (inputs.length) { inputs[inputs.length - 1].focus(); inputs[inputs.length - 1].select(); }
+  });
+
+  // Copy: puts the table on the clipboard as HTML with inline colours (Excel keeps them) plus tab text.
+  $('copyBtn').addEventListener('click', function () {
+    if (!state) return;
+    var html = '<html><body>' + tableHTML(true) + '</body></html>';
+    var tsv = [['Staff', 'Shift'].concat(state.ctx.slots.map(function (s) { return fmt(s.start); })).join('\t')]
+      .concat(state.ctx.people.map(function (p, i) {
+        return [p.id + (p.dm ? ' (DM)' : ''), fmt(p.start) + '-' + fmt(p.end)].concat(state.labels[i].map(function (l) { return l || ''; })).join('\t');
+      })).join('\n');
+    var onCopy = function (e) { e.clipboardData.setData('text/html', html); e.clipboardData.setData('text/plain', tsv); e.preventDefault(); };
+    document.addEventListener('copy', onCopy);
+    var ok = false;
+    try { ok = document.execCommand('copy'); } catch (err) { ok = false; }
+    document.removeEventListener('copy', onCopy);
+    $('status').textContent = ok ? 'Matrix copied. Paste into Excel.' : 'Copy failed: select the table and press Ctrl+C.';
+  });
+
+  // Print: landscape, one page, input panel hidden; the output is scaled to fit the page.
+  function fitForPrint() {
+    var out = $('output');
+    out.style.zoom = '';
+    var tbl = document.querySelector('table.matrix');
+    var w = tbl ? tbl.offsetWidth : out.scrollWidth;
+    var h = (tbl ? tbl.offsetHeight : out.scrollHeight) + $('key').offsetHeight + 40;   // title + key + matrix
+    var pageW = 1040, pageH = 730;   // A4/Letter landscape at 96 dpi minus margins
+    var z = Math.min(1, pageW / w, pageH / h);
+    out.style.zoom = String(z);
+  }
+  window.addEventListener('beforeprint', fitForPrint);
+  window.addEventListener('afterprint', function () { $('output').style.zoom = ''; });
+  $('printBtn').addEventListener('click', function () { fitForPrint(); window.print(); });
+
+  $('dayType').addEventListener('change', function () { applyDay($('dayType').value); });
+  $('saveDefaults').addEventListener('click', function () {
+    var day = $('dayType').value, o = {};
+    DEFAULT_FIELDS.forEach(function (f) { o[f] = $(f).value; });
+    try {
+      window.localStorage.setItem(STORE_KEY + day, JSON.stringify(o));
+      $('status').textContent = 'Saved these times as the default for ' + $('dayType').options[$('dayType').selectedIndex].text + ' (this browser only).';
+    } catch (e) { $('status').textContent = 'Could not save: browser storage is not available here.'; }
+  });
+  $('resetDefaults').addEventListener('click', function () {
+    var day = $('dayType').value;
+    try { window.localStorage.removeItem(STORE_KEY + day); } catch (e) { /* storage unavailable: nothing saved */ }
+    applyDay(day);
+    $('status').textContent = 'Built-in defaults restored for ' + $('dayType').options[$('dayType').selectedIndex].text + '.';
+  });
+  $('loadExample').addEventListener('click', function () {
+    writeInputs(EXAMPLE);
+    $('status').textContent = 'Building...';
+    setTimeout(buildMatrix, 10);
+  });
+  $('buildBtn').addEventListener('click', function () {
+    $('status').textContent = 'Building...';
+    setTimeout(buildMatrix, 10);   // let the page repaint first
+  });
+
+  // Start: today's day preset, empty staff box, no matrix until "Build matrix" (or "Load example day").
+  renderKey();
+  $('dayType').value = DAYS[new Date().getDay()];
+  applyDay($('dayType').value);
+  $('staffText').value = '';
+  $('leaversInto20').checked = false;
+  $('status').textContent = 'Enter staff, then press Build matrix (or Load example day).';
+})();
+</script>
+</body>
+</html>
